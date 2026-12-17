@@ -1,0 +1,23 @@
+{
+  "name": "kothar-link-reader",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=26" },
+  "scripts": {
+    "kothar": "node scripts/clone-kothar.mjs",
+    "build": "node scripts/build.mjs",
+    "check": "node scripts/check.mjs",
+    "typecheck": "tsc -p .",
+    "test": "vitest run",
+    "live": "node scripts/live.mjs"
+  },
+  "devDependencies": {
+    "@mozilla/readability": "^0.6.0",
+    "@types/node": "^26.6.6",
+    "esbuild": "^0.28.0",
+    "linkedom": "^0.18.12",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.0"
+  }
+}
