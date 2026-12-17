@@ -67,7 +67,12 @@ export const whisperReady = (paths: Paths) => existsSync(paths.python) && exists
 // Run by the venv's Python on one audio file. Hugging Face is switched off: the model is already on disk, and nothing
 // may reach the network while transcribing.
 export const TRANSCRIBE_PY = `# Link Reader: transcribes one audio file with faster-whisper, on this computer only.
+# onnxruntime (Whisper's speech detection) sends usage data to Microsoft on macOS unless this is set before it loads.
+import os
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 import json, sys
+import onnxruntime
+onnxruntime.disable_telemetry_events()
 from faster_whisper import WhisperModel
 
 audio, model_dir = sys.argv[1], sys.argv[2]
@@ -77,4 +82,6 @@ text = " ".join(s.text.strip() for s in segments)
 print(json.dumps({"language": info.language, "duration": info.duration, "text": text}))
 `
 
-export const OFFLINE_ENV = { HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1', HF_HUB_DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1' }
+// ORT_DISABLE_TELEMETRY: onnxruntime 1.30 and later (faster-whisper's speech detection) otherwise opens a connection to
+// Microsoft's telemetry service (mobile.events.data.microsoft.com) during a transcription. Seen on macOS arm64.
+export const OFFLINE_ENV = { HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1', HF_HUB_DISABLE_TELEMETRY: '1', DO_NOT_TRACK: '1', ORT_DISABLE_TELEMETRY: '1' }

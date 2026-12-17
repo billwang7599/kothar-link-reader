@@ -190,7 +190,7 @@ describe('Instagram', () => {
       return { code: 0, stdout: '{"language":"en","text":"hi"}', stderr: '' }
     }
     await readLink('https://www.instagram.com/reel/Dg_YEJhhDl-/', ON, deps(base, run, fakeFetch({})))
-    expect(envs[0]).toMatchObject({ HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1' })
+    expect(envs[0]).toMatchObject({ HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1', ORT_DISABLE_TELEMETRY: '1' })
   })
 
   it('with transcription off, the reel is read and the missing transcript explained', async () => {

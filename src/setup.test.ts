@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ExtensionContext, ExtensionRun } from '@kothar/extension-api'
 import { checksumOf, createSetup, setupDescription } from './setup.ts'
-import { pathsOf, ytdlpAsset } from './tools.ts'
+import { pathsOf, TRANSCRIBE_PY, ytdlpAsset } from './tools.ts'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -95,6 +95,13 @@ describe('setup', () => {
     const extension = createLinkReader({ fetch: fetchOf({}, []) })
     expect(extension.onStart).toBeUndefined()
     expect(await extension.setup!.check(run, { transcribe: false }, contextOf(root))).toEqual({ ready: false, message: "yt-dlp isn't installed" })
+  })
+
+  it("turns off onnxruntime's telemetry before Whisper loads it", () => {
+    const off = TRANSCRIBE_PY.indexOf('os.environ["ORT_DISABLE_TELEMETRY"] = "1"')
+    expect(off).toBeGreaterThan(-1)
+    expect(off).toBeLessThan(TRANSCRIBE_PY.indexOf('import onnxruntime'))
+    expect(TRANSCRIBE_PY.indexOf('import onnxruntime')).toBeLessThan(TRANSCRIBE_PY.indexOf('from faster_whisper'))
   })
 
   it('reads checksum files and names builds', () => {

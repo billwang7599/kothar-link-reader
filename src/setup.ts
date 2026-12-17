@@ -7,6 +7,7 @@ import type { ExtensionRun, ExtensionSetup, ExtensionValues } from '@kothar/exte
 import {
   MODEL_FILES,
   MODEL_REPO,
+  OFFLINE_ENV,
   PACKAGES,
   pathsOf,
   PYTHON_VERSION,
@@ -173,7 +174,7 @@ async function installWhisper(paths: Paths, platform: Platform, fetchImpl: Fetch
   }
   writeFileSync(paths.script, TRANSCRIBE_PY)
   report({ text: 'Checking Whisper…', progress: to })
-  const check = await run(paths.python, ['-c', 'import faster_whisper'], { env: { HF_HUB_OFFLINE: '1' }, timeoutMs: 120_000 })
+  const check = await run(paths.python, ['-c', 'import faster_whisper'], { env: OFFLINE_ENV, timeoutMs: 120_000 })
   if (check.code !== 0) throw new Error(`Whisper was installed but doesn't start: ${check.stderr.trim().slice(-400)}`)
 }
 
