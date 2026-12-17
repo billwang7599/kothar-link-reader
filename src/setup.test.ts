@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { ExtensionRun } from '@kothar/extension-api'
+import type { ExtensionContext, ExtensionRun } from '@kothar/extension-api'
 import { checksumOf, createSetup, setupDescription } from './setup.ts'
 import { pathsOf, ytdlpAsset } from './tools.ts'
 
@@ -26,6 +26,9 @@ function fetchOf(routes: Record<string, Buffer | string>, seen: string[]): typeo
   }) as typeof fetch
 }
 
+// What Kothar hands a setup as its last argument; the setup only reads host.storage.dir.
+const contextOf = (dir: string) => ({ values: {}, host: { storage: { dir } } }) as unknown as ExtensionContext
+
 const run: ExtensionRun = async (command, args) => (args[0] === '--version' ? { code: 0, stdout: '2026.12.12\n', stderr: '' } : { code: 0, stdout: '', stderr: '' })
 
 describe('setup', () => {
@@ -39,9 +42,9 @@ describe('setup', () => {
     const root = mkdtempSync(join(tmpdir(), 'lr-setup-'))
     dirs.push(root)
     const seen: string[] = []
-    const setup = createSetup(() => root, () => fetchOf({}, seen), LINUX)
-    expect(await setup.check(run, { transcribe: true })).toEqual({ ready: false, message: "yt-dlp and Whisper aren't installed" })
-    expect(await setup.check(run, { transcribe: false })).toEqual({ ready: false, message: "yt-dlp isn't installed" })
+    const setup = createSetup(() => fetchOf({}, seen), LINUX)
+    expect(await setup.check(run, { transcribe: true }, contextOf(root))).toEqual({ ready: false, message: "yt-dlp and Whisper aren't installed" })
+    expect(await setup.check(run, { transcribe: false }, contextOf(root))).toEqual({ ready: false, message: "yt-dlp isn't installed" })
     expect(seen).toEqual([])
   })
 
@@ -51,16 +54,16 @@ describe('setup', () => {
     const seen: string[] = []
     const base = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download'
     const fetchImpl = fetchOf({ [`${base}/SHA2-256SUMS`]: `${sha(BINARY)}  yt-dlp_linux\n${'0'.repeat(64)}  yt-dlp_macos\n`, [`${base}/yt-dlp_linux`]: BINARY }, seen)
-    const setup = createSetup(() => root, () => fetchImpl, LINUX)
+    const setup = createSetup(() => fetchImpl, LINUX)
     const reports: { text?: string; progress?: number }[] = []
-    await setup.install(run, (r) => reports.push(r), { transcribe: false })
+    await setup.install(run, (r) => reports.push(r), { transcribe: false }, contextOf(root))
     const paths = pathsOf(root, LINUX)
     expect(readFileSync(paths.ytdlp)).toEqual(BINARY)
     expect(statSync(paths.ytdlp).mode & 0o111).not.toBe(0)
     expect(seen).toEqual([`${base}/SHA2-256SUMS`, `${base}/yt-dlp_linux`])
     expect(reports.at(-1)).toEqual({ text: 'Installed', progress: 1 })
-    expect(await setup.check(run, { transcribe: false })).toEqual({ ready: true, message: 'yt-dlp 2026.12.12 is installed' })
-    expect(await setup.check(run, { transcribe: true })).toEqual({ ready: false, message: "yt-dlp 2026.12.12 is installed. Whisper isn't yet" })
+    expect(await setup.check(run, { transcribe: false }, contextOf(root))).toEqual({ ready: true, message: 'yt-dlp 2026.12.12 is installed' })
+    expect(await setup.check(run, { transcribe: true }, contextOf(root))).toEqual({ ready: false, message: "yt-dlp 2026.12.12 is installed. Whisper isn't yet" })
   })
 
   it("refuses a download that doesn't match its checksum, and keeps nothing", async () => {
@@ -68,8 +71,8 @@ describe('setup', () => {
     dirs.push(root)
     const base = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download'
     const fetchImpl = fetchOf({ [`${base}/SHA2-256SUMS`]: `${'1'.repeat(64)}  yt-dlp_linux\n`, [`${base}/yt-dlp_linux`]: BINARY }, [])
-    const setup = createSetup(() => root, () => fetchImpl, LINUX)
-    await expect(setup.install(run, () => {}, { transcribe: false })).rejects.toThrow(/checksum/)
+    const setup = createSetup(() => fetchImpl, LINUX)
+    await expect(setup.install(run, () => {}, { transcribe: false }, contextOf(root))).rejects.toThrow(/checksum/)
     expect(existsSync(pathsOf(root, LINUX).ytdlp)).toBe(false)
   })
 
@@ -80,9 +83,18 @@ describe('setup', () => {
     const base = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download'
     const fetchImpl = fetchOf({ [`${base}/SHA2-256SUMS`]: `${sha(big)}  yt-dlp_linux\n`, [`${base}/yt-dlp_linux`]: big }, [])
     const cancelled: ExtensionRun = async () => Promise.reject(new Error('Cancelled'))
-    const setup = createSetup(() => root, () => fetchImpl, LINUX)
-    await expect(setup.install(cancelled, () => {}, { transcribe: false })).rejects.toThrow('Cancelled')
+    const setup = createSetup(() => fetchImpl, LINUX)
+    await expect(setup.install(cancelled, () => {}, { transcribe: false }, contextOf(root))).rejects.toThrow('Cancelled')
     expect(existsSync(pathsOf(root, LINUX).ytdlp)).toBe(false)
+  })
+
+  it("finds Link Reader's folder from the context Kothar hands it, with no onStart", async () => {
+    const root = mkdtempSync(join(tmpdir(), 'lr-setup-'))
+    dirs.push(root)
+    const { createLinkReader } = await import('./index.ts')
+    const extension = createLinkReader({ fetch: fetchOf({}, []) })
+    expect(extension.onStart).toBeUndefined()
+    expect(await extension.setup!.check(run, { transcribe: false }, contextOf(root))).toEqual({ ready: false, message: "yt-dlp isn't installed" })
   })
 
   it('reads checksum files and names builds', () => {

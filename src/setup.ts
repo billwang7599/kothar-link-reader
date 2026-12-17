@@ -183,21 +183,20 @@ export async function ytdlpVersion(run: ExtensionRun, paths: Paths): Promise<str
   return code === 0 ? stdout.trim() : undefined
 }
 
-export function createSetup(root: () => string, fetchImpl: () => Fetch, platform: Platform = { os: process.platform, arch: process.arch }): ExtensionSetup {
+// Both get Link Reader's folder from the context Kothar hands a setup (host.storage.dir), so nothing has to learn it first.
+export function createSetup(fetchImpl: () => Fetch, platform: Platform = { os: process.platform, arch: process.arch }): ExtensionSetup {
   return {
     description: setupDescription,
-    async check(run, values) {
-      if (!root()) throw new Error("Link Reader hasn't started yet")
-      const paths = pathsOf(root(), platform)
+    async check(run, values, { host }) {
+      const paths = pathsOf(host.storage.dir, platform)
       const version = await ytdlpVersion(run, paths)
       const whisper = whisperReady(paths)
       if (!version) return { ready: false, message: transcribeOn(values) ? 'yt-dlp and Whisper aren\'t installed' : 'yt-dlp isn\'t installed' }
       if (transcribeOn(values) && !whisper) return { ready: false, message: `yt-dlp ${version} is installed. Whisper isn't yet` }
       return { ready: true, message: transcribeOn(values) ? `yt-dlp ${version} and Whisper (small model) are installed` : `yt-dlp ${version} is installed` }
     },
-    async install(run, report, values) {
-      if (!root()) throw new Error("Link Reader hasn't started yet")
-      const paths = pathsOf(root(), platform)
+    async install(run, report, values, { host }) {
+      const paths = pathsOf(host.storage.dir, platform)
       mkdirSync(paths.root, { recursive: true })
       const whisper = transcribeOn(values) && !whisperReady(paths)
       const split = whisper ? 0.08 : 1

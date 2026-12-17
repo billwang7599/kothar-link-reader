@@ -9,8 +9,7 @@
 //   else: no services in between, no background calls.
 // - files: saves pictures and transcripts (binary files host.storage can't write), and deletes the audio after.
 // - readChats: host.space, to find the space a chat belongs to.
-// - events: onStart, only to learn Link Reader's own folder before its setup is checked (a setup isn't handed the host).
-// - memory: host.chatStorage, the space's own folder, where reads are kept (Kothar puts chatStorage under "memory").
+// - chatFiles: host.chatStorage, the space's own folder, where reads are kept.
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ChatSummary, Extension, ExtensionHost, McpToolResult } from '@kothar/extension-api'
@@ -48,8 +47,6 @@ export function toolResult(post: Post, dir: string): McpToolResult {
 }
 
 export function createLinkReader(deps: { fetch: Deps['fetch'] } = { fetch: (...a) => fetch(...a) }): Extension {
-  let storageDir = ''
-  const root = () => storageDir
   return {
     id: ID,
     name: 'Link Reader',
@@ -66,14 +63,9 @@ export function createLinkReader(deps: { fetch: Deps['fetch'] } = { fetch: (...a
         default: true,
       },
     ],
-    setup: createSetup(root, () => deps.fetch),
-    // Only to learn Link Reader's folder before Settings checks its setup: a setup isn't handed the host.
-    onStart({ host }) {
-      storageDir = host.storage.dir
-    },
+    setup: createSetup(() => deps.fetch),
     settingsView: {
       render({ host }) {
-        storageDir = host.storage.dir
         const paths = pathsOf(host.storage.dir)
         const used = sizeOf(paths.root)
         const installed = existsSync(paths.ytdlp)
@@ -102,7 +94,6 @@ export function createLinkReader(deps: { fetch: Deps['fetch'] } = { fetch: (...a
         }
       },
       async onAction(action, { host }) {
-        storageDir = host.storage.dir
         const paths = pathsOf(host.storage.dir)
         if (action.name === 'update') {
           const version = await updateYtdlp(paths.root, deps.fetch, host.run)
@@ -128,8 +119,7 @@ export function createLinkReader(deps: { fetch: Deps['fetch'] } = { fetch: (...a
         offered: () => true,
         result: 'mcp',
         async run(input, { caller, values, host }) {
-          storageDir = host.storage.dir
-          const url = String(input.url ?? '')
+            const url = String(input.url ?? '')
           const dir = readsDir(host, caller)
           try {
             const post = await readLink(

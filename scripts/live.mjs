@@ -42,18 +42,18 @@ const host = {
   notify: (n) => console.log('notify', n),
   refresh: () => {},
 }
-await ext.onStart({ host, values })
+const context = { values, host }
 try {
   console.log('setup:', ext.setup.description(values))
-  console.log('check:', await ext.setup.check(run, values))
+  console.log('check:', await ext.setup.check(run, values, context))
   const t0 = Date.now()
   let last = ''
-  if (!(await ext.setup.check(run, values)).ready) await ext.setup.install(run, (r) => {
+  if (!(await ext.setup.check(run, values, context)).ready) await ext.setup.install(run, (r) => {
     const line = `${r.text ?? ''} ${r.progress !== undefined ? Math.round(r.progress * 100) + '%' : ''}`
     if (r.text && r.text.replace(/\d+/g, '') !== last) console.log('  install:', line)
     last = (r.text ?? '').replace(/\d+/g, '')
-  }, values)
-  console.log(`installed in ${Math.round((Date.now() - t0) / 1000)} s; check:`, await ext.setup.check(run, values))
+  }, values, context)
+  console.log(`installed in ${Math.round((Date.now() - t0) / 1000)} s; check:`, await ext.setup.check(run, values, context))
   const tool = ext.tools[0]
   for (const url of links.length ? links : DEFAULT) {
     const start = Date.now()

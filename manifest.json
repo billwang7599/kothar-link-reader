@@ -5,5 +5,5 @@
   "author": "Kothar",
   "description": "Gives agents one tool to read a public link: web pages, and YouTube, Instagram, TikTok, X and Reddit posts, with captions, pictures and transcripts made on your computer.",
   "api": 1,
-  "uses": ["events","files","memory","network","readChats","run","settings","setup","tools"]
+  "uses": ["chatFiles","files","network","readChats","run","settings","setup","tools"]
 }

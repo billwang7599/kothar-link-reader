@@ -48,8 +48,7 @@ captions then come back without a transcript, and the agent is told why.
 | `network` | Fetching the page or post being read, its pictures and captions, and the install's downloads. |
 | `files` | Saving pictures and transcripts, and deleting the audio. |
 | `readChats` | Finding the space a chat belongs to (`host.space`), so a subagent's reads stay with its space. |
-| `memory` | The space's own folder (`host.chatStorage`), where reads are kept. Kothar files that call under `memory`. |
-| `events` | `onStart`, only to learn its own folder before Settings checks the setup. |
+| `chatFiles` | The space's own folder (`host.chatStorage`), where reads are kept. |
 
 ## How it works
 
