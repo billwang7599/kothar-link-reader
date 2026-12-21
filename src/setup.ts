@@ -1,22 +1,24 @@
 // Link Reader's setup: the check, and the install the user starts with Install on its page in Settings. Everything goes
 // into Link Reader's own folder, and nothing is downloaded anywhere else in the code.
 import { createHash } from 'node:crypto'
-import { chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { availableParallelism } from 'node:os'
+import { chmodSync, copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { ExtensionRun, ExtensionSetup, ExtensionValues } from '@kothar/extension-api'
 import {
-  MODEL_FILES,
-  MODEL_REPO,
-  OFFLINE_ENV,
-  PACKAGES,
+  legacyWhisper,
   pathsOf,
-  PYTHON_VERSION,
+  PINS,
+  PROGRAM_DIRS,
+  silentWav,
   SIZES,
-  TRANSCRIBE_PY,
-  uvAsset,
+  transcribeSupported,
+  WHISPER_CPP,
+  whisperArgs,
   whisperReady,
   ytdlpAsset,
   type Paths,
+  type Pins,
   type Platform,
 } from './tools.ts'
 
@@ -27,8 +29,9 @@ export const transcribeOn = (values: ExtensionValues) => values.transcribe !== f
 
 export function setupDescription(values: ExtensionValues): string {
   const base = `Install downloads yt-dlp (about ${SIZES.ytdlp} MB), which reads videos and posts.`
+  const whisper = SIZES.source + SIZES.model + SIZES.vad
   return transcribeOn(values)
-    ? `${base} With transcription on, it also downloads Whisper (about ${SIZES.whisper} MB) and its small speech model (about ${SIZES.model} MB), so videos without captions are turned into text on this computer. About ${SIZES.ytdlp + SIZES.whisper + SIZES.model} MB in all. Web pages need none of it.`
+    ? `${base} With transcription on, it also downloads Whisper's source (about ${SIZES.source} MB) and builds it on this computer, which takes about a minute and needs a C++ compiler (on a Mac, Apple's Command Line Tools), then its small speech model (about ${SIZES.model} MB), so videos without captions are turned into text on this computer. About ${SIZES.ytdlp + whisper} MB in all, plus CMake (about ${SIZES.cmake} MB, deleted after the build) if this computer has none. Web pages need none of it.`
     : `${base} Web pages need nothing installed.`
 }
 
@@ -81,6 +84,16 @@ export async function download(
   return { bytes, sha256: hash.digest('hex'), headers: response.headers }
 }
 
+// download, then keeps the file only if it matches the SHA-256 pinned in tools.ts.
+async function downloadPinned(fetchImpl: Fetch, url: string, sha256: string, file: string, run: ExtensionRun, report: Report, label: string, span: [number, number]) {
+  report({ text: `Downloading ${label}…`, progress: span[0] })
+  const got = await download(fetchImpl, url, file, run, report, label, span)
+  if (got.sha256 !== sha256) {
+    rmSync(file, { force: true })
+    throw new Error(`The download of ${label} doesn't match its known checksum, so it wasn't kept`)
+  }
+}
+
 const cancelPoint = (run: ExtensionRun) => (process.platform === 'win32' ? run('cmd', ['/c', 'exit 0']) : run('sh', ['-c', 'exit 0']))
 
 // The published checksum of one asset, from a SHA256SUMS-style file ("<hex>  <name>").
@@ -117,65 +130,123 @@ async function installYtdlp(paths: Paths, platform: Platform, fetchImpl: Fetch, 
   if (code !== 0) throw new Error(`yt-dlp was downloaded but doesn't run: ${stderr.trim().slice(0, 300)}`)
 }
 
-const uvEnv = (paths: Paths) => ({
-  UV_PYTHON_INSTALL_DIR: paths.pythons,
-  UV_CACHE_DIR: join(paths.root, 'whisper', 'uv-cache'),
-  UV_NO_CONFIG: '1',
-  UV_PYTHON_DOWNLOADS: 'automatic',
-  UV_NO_PROGRESS: '1',
-})
+// Runs a program, treating "not found" (a rejection or no exit code) like any failure.
+async function tryRun(run: ExtensionRun, command: string, args: string[], options?: Parameters<ExtensionRun>[2]) {
+  try {
+    return await run(command, args, options)
+  } catch (error) {
+    if ((error as Error).message === 'Cancelled') throw error
+    return { code: null, stdout: '', stderr: (error as Error).message }
+  }
+}
 
-async function installWhisper(paths: Paths, platform: Platform, fetchImpl: Fetch, run: ExtensionRun, report: Report, span: [number, number]) {
-  const asset = uvAsset(platform)
-  if (!asset) throw new Error(`Transcription isn't available on ${platform.os} on ${platform.arch} yet. Turn off Transcribe videos without captions to install the rest.`)
+// A program on the PATH Kothar has, or in a usual place for it: the first one that answers --version (or args).
+export async function findProgram(run: ExtensionRun, name: string, args = ['--version']): Promise<string | undefined> {
+  for (const candidate of [name, ...PROGRAM_DIRS.map((dir) => join(dir, name)).filter((path) => existsSync(path))]) {
+    if ((await tryRun(run, candidate, args, { timeoutMs: 30_000 })).code === 0) return candidate
+  }
+  return undefined
+}
+
+// A C++ compiler, which building whisper.cpp needs. On a Mac that's Apple's Command Line Tools; asking xcode-select
+// first means a Mac without them doesn't pop up Apple's install dialog in the middle of Install.
+async function checkCompiler(run: ExtensionRun, platform: Platform) {
+  if (platform.os === 'darwin') {
+    const tools = await tryRun(run, 'xcode-select', ['-p'], { timeoutMs: 30_000 })
+    const clang = tools.code === 0 ? await tryRun(run, 'xcrun', ['--find', 'clang++'], { timeoutMs: 30_000 }) : tools
+    if (clang.code !== 0)
+      throw new Error("Building Whisper needs Apple's Command Line Tools, which aren't installed. Run `xcode-select --install` in Terminal, then press Install again")
+    return
+  }
+  if (!(await findProgram(run, 'c++')) || !(await findProgram(run, 'make')))
+    throw new Error('Building Whisper needs a C++ compiler and make (on Debian or Ubuntu, the build-essential package). Install them, then press Install again')
+}
+
+// CMake's own build of whisper.cpp: one static whisper-cli with nothing it links to outside the system, Metal on a Mac
+// (its shaders built in), and no network code (no curl, no model downloader).
+export function cmakeConfigure(source: string, build: string, platform: Platform): string[] {
+  return [
+    '-S', source, '-B', build,
+    '-DCMAKE_BUILD_TYPE=Release',
+    '-DBUILD_SHARED_LIBS=OFF',
+    '-DWHISPER_BUILD_TESTS=OFF',
+    '-DWHISPER_BUILD_SERVER=OFF',
+    '-DWHISPER_SDL2=OFF',
+    '-DWHISPER_CURL=OFF',
+    '-DWHISPER_FFMPEG=OFF',
+    '-DGGML_CCACHE=OFF',
+    ...(platform.os === 'darwin' ? ['-DGGML_METAL=ON', '-DGGML_METAL_EMBED_LIBRARY=ON', '-DGGML_OPENMP=OFF'] : []),
+  ]
+}
+
+// The computer's own compiler flags (from a shell profile) are left out, so they can't break the build.
+const BUILD_ENV = { CFLAGS: '', CXXFLAGS: '', CPPFLAGS: '', LDFLAGS: '' }
+
+const tail = (output: string) => output.trim().split('\n').slice(-3).join(' ').slice(-400)
+
+async function installWhisper(paths: Paths, platform: Platform, pins: Pins, fetchImpl: Fetch, run: ExtensionRun, report: Report, span: [number, number]) {
+  if (!transcribeSupported(platform)) throw new Error(`Transcription isn't available on ${platform.os} yet. Turn off Transcribe videos without captions to install the rest.`)
   const [from, to] = span
   const at = (share: number) => from + (to - from) * share
-  // uv, to make a Python of Link Reader's own, so nothing depends on (or changes) the computer's Python.
-  if (!existsSync(paths.uv)) {
-    const base = 'https://github.com/astral-sh/uv/releases/latest/download'
-    const expected = (await text(fetchImpl, `${base}/${asset}.sha256`)).trim().split(/\s+/)[0]?.toLowerCase()
-    const tmp = mkdtempSync(join(paths.root, '.uv-'))
+  mkdirSync(dirname(paths.model), { recursive: true })
+  if (!existsSync(paths.whisper)) {
+    await checkCompiler(run, platform)
+    const tmp = mkdtempSync(join(paths.root, '.build-'))
     try {
-      const tarball = join(tmp, asset)
-      const got = await download(fetchImpl, `${base}/${asset}`, tarball, run, report, 'uv (Python installer)', [at(0), at(0.05)])
-      if (got.sha256 !== expected) throw new Error("uv's download doesn't match its published checksum, so it wasn't installed")
+      let cmake = await findProgram(run, 'cmake')
+      if (!cmake) {
+        const asset = pins.cmake(platform)
+        if (!asset) throw new Error(`Building Whisper needs CMake, which has no build for ${platform.os} on ${platform.arch}. Install CMake, then press Install again`)
+        const tarball = join(tmp, asset.name)
+        await downloadPinned(fetchImpl, asset.url, asset.sha256, tarball, run, report, 'CMake (for the build only)', [at(0.02), at(0.2)])
+        const untar = await run('tar', ['-xzf', tarball, '-C', tmp])
+        if (untar.code !== 0) throw new Error(`Couldn't unpack CMake: ${tail(untar.stderr)}`)
+        rmSync(tarball, { force: true })
+        cmake = join(tmp, asset.bin)
+      }
+      const tarball = join(tmp, 'whisper.cpp.tar.gz')
+      await downloadPinned(fetchImpl, pins.source.url, pins.source.sha256, tarball, run, report, `Whisper's source (whisper.cpp ${WHISPER_CPP.version})`, [at(0.2), at(0.22)])
       const untar = await run('tar', ['-xzf', tarball, '-C', tmp])
-      if (untar.code !== 0) throw new Error(`Couldn't unpack uv: ${untar.stderr.trim()}`)
+      if (untar.code !== 0) throw new Error(`Couldn't unpack Whisper's source: ${tail(untar.stderr)}`)
+      const source = join(tmp, pins.source.dir)
+      const build = join(tmp, 'build')
+      report({ text: 'Building Whisper on this computer (about a minute)…', progress: at(0.23) })
+      const configure = await run(cmake, cmakeConfigure(source, build, platform), { cwd: tmp, env: BUILD_ENV, timeoutMs: 10 * 60_000 })
+      if (configure.code !== 0) throw new Error(`Couldn't set up Whisper's build: ${tail(configure.stderr || configure.stdout)}`)
+      const jobs = String(Math.max(1, availableParallelism()))
+      const onStdout = (chunk: string) => {
+        const percent = [...chunk.matchAll(/\[\s*(\d+)%\]/g)].pop()?.[1]
+        if (percent) report({ text: `Building Whisper on this computer: ${percent}%`, progress: at(0.23 + 0.17 * (Number(percent) / 100)) })
+      }
+      const built = await run(cmake, ['--build', build, '--config', 'Release', '-j', jobs, '--target', 'whisper-cli'], { cwd: tmp, env: BUILD_ENV, timeoutMs: 30 * 60_000, onStdout })
+      if (built.code !== 0) throw new Error(`Whisper didn't build: ${tail(built.stderr || built.stdout)}`)
       mkdirSync(paths.bin, { recursive: true })
-      renameSync(join(tmp, asset.replace(/\.tar\.gz$/, ''), 'uv'), paths.uv)
-      chmodSync(paths.uv, 0o755)
+      const binary = `${paths.whisper}.new`
+      copyFileSync(join(build, 'bin', 'whisper-cli'), binary)
+      chmodSync(binary, 0o755)
+      renameSync(binary, paths.whisper)
     } finally {
+      // The source, the build and any CMake downloaded for it: only whisper-cli is kept.
       rmSync(tmp, { recursive: true, force: true })
     }
   }
-  const env = uvEnv(paths)
-  if (!existsSync(paths.python)) {
-    report({ text: `Downloading Python ${PYTHON_VERSION} for Whisper…`, progress: at(0.06) })
-    rmSync(paths.venv, { recursive: true, force: true })
-    const venv = await run(paths.uv, ['venv', '--no-config', '--quiet', '--managed-python', '--python', PYTHON_VERSION, paths.venv], { env, timeoutMs: 15 * 60_000 })
-    if (venv.code !== 0) throw new Error(`Couldn't make Whisper's Python: ${venv.stderr.trim().slice(0, 400)}`)
-  }
-  report({ text: 'Downloading Whisper (about 470 MB)…', progress: at(0.12) })
-  const pip = await run(paths.uv, ['pip', 'install', '--no-config', '--quiet', '--python', paths.python, ...PACKAGES], { env, timeoutMs: 30 * 60_000 })
-  rmSync(env.UV_CACHE_DIR, { recursive: true, force: true })
-  if (pip.code !== 0) throw new Error(`Couldn't install Whisper: ${pip.stderr.trim().slice(0, 400)}`)
-  // The small model, file by file, checked against Hugging Face's own checksum where it gives one.
-  mkdirSync(paths.model, { recursive: true })
-  const spans: Record<string, [number, number]> = { 'model.bin': [at(0.45), at(1)] }
-  for (const name of MODEL_FILES) {
-    const file = join(paths.model, name)
-    if (existsSync(file)) continue
-    const got = await download(fetchImpl, `https://huggingface.co/${MODEL_REPO}/resolve/main/${name}`, file, run, report, name === 'model.bin' ? 'the speech model' : `the model's ${name}`, spans[name] ?? [at(0.4), at(0.45)])
-    const etag = (got.headers.get('x-linked-etag') ?? '').replace(/"/g, '').toLowerCase()
-    if (/^[0-9a-f]{64}$/.test(etag) && etag !== got.sha256) {
-      rmSync(file, { force: true })
-      throw new Error(`The model's ${name} doesn't match Hugging Face's checksum, so it wasn't kept`)
+  if (!existsSync(paths.model)) await downloadPinned(fetchImpl, pins.model.url, pins.model.sha256, paths.model, run, report, 'the speech model', [at(0.4), at(0.97)])
+  if (!existsSync(paths.vad)) await downloadPinned(fetchImpl, pins.vad.url, pins.vad.sha256, paths.vad, run, report, 'the speech detector', [at(0.97), at(0.98)])
+  // A second of silence through the real thing: it loads the model and the speech detector, and must hear nothing.
+  report({ text: 'Checking Whisper…', progress: at(0.99) })
+  const tmp = mkdtempSync(join(paths.root, '.check-'))
+  try {
+    writeFileSync(join(tmp, 'silence.wav'), silentWav(1))
+    const check = await run(paths.whisper, whisperArgs(paths, join(tmp, 'silence.wav'), join(tmp, 'out'), 2), { timeoutMs: 120_000 })
+    if (check.code !== 0 || !existsSync(join(tmp, 'out.json'))) {
+      rmSync(paths.whisper, { force: true })
+      throw new Error(`Whisper was built but doesn't run: ${tail(check.stderr) || `exit ${check.code}`}`)
     }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
   }
-  writeFileSync(paths.script, TRANSCRIBE_PY)
-  report({ text: 'Checking Whisper…', progress: to })
-  const check = await run(paths.python, ['-c', 'import faster_whisper'], { env: OFFLINE_ENV, timeoutMs: 120_000 })
-  if (check.code !== 0) throw new Error(`Whisper was installed but doesn't start: ${check.stderr.trim().slice(-400)}`)
+  // The Python Whisper earlier versions installed (about 955 MB), now replaced. Removed only once this one works.
+  for (const path of paths.legacy) rmSync(path, { recursive: true, force: true })
 }
 
 export async function ytdlpVersion(run: ExtensionRun, paths: Paths): Promise<string | undefined> {
@@ -185,7 +256,7 @@ export async function ytdlpVersion(run: ExtensionRun, paths: Paths): Promise<str
 }
 
 // Both get Link Reader's folder from the context Kothar hands a setup (host.storage.dir), so nothing has to learn it first.
-export function createSetup(fetchImpl: () => Fetch, platform: Platform = { os: process.platform, arch: process.arch }): ExtensionSetup {
+export function createSetup(fetchImpl: () => Fetch, platform: Platform = { os: process.platform, arch: process.arch }, pins: Pins = PINS): ExtensionSetup {
   return {
     description: setupDescription,
     async check(run, values, { host }) {
@@ -193,7 +264,13 @@ export function createSetup(fetchImpl: () => Fetch, platform: Platform = { os: p
       const version = await ytdlpVersion(run, paths)
       const whisper = whisperReady(paths)
       if (!version) return { ready: false, message: transcribeOn(values) ? 'yt-dlp and Whisper aren\'t installed' : 'yt-dlp isn\'t installed' }
-      if (transcribeOn(values) && !whisper) return { ready: false, message: `yt-dlp ${version} is installed. Whisper isn't yet` }
+      if (transcribeOn(values) && !whisper)
+        return {
+          ready: false,
+          message: legacyWhisper(paths)
+            ? `yt-dlp ${version} is installed. Whisper needs reinstalling: Install replaces the old 955 MB Python version with a smaller, faster one`
+            : `yt-dlp ${version} is installed. Whisper isn't yet`,
+        }
       return { ready: true, message: transcribeOn(values) ? `yt-dlp ${version} and Whisper (small model) are installed` : `yt-dlp ${version} is installed` }
     },
     async install(run, report, values, { host }) {
@@ -202,7 +279,7 @@ export function createSetup(fetchImpl: () => Fetch, platform: Platform = { os: p
       const whisper = transcribeOn(values) && !whisperReady(paths)
       const split = whisper ? 0.08 : 1
       if (!(await ytdlpVersion(run, paths))) await installYtdlp(paths, platform, fetchImpl(), run, report, [0, split])
-      if (whisper) await installWhisper(paths, platform, fetchImpl(), run, report, [split, 1])
+      if (whisper) await installWhisper(paths, platform, pins, fetchImpl(), run, report, [split, 1])
       report({ text: 'Installed', progress: 1 })
     },
   }

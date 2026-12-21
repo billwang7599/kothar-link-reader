@@ -47,16 +47,26 @@ function setup(options: { ytdlp?: boolean; whisper?: boolean } = {}) {
     writeFileSync(paths.ytdlp, '')
   }
   if (options.whisper) {
-    mkdirSync(join(paths.venv, 'bin'), { recursive: true })
-    writeFileSync(paths.python, '')
-    mkdirSync(paths.model, { recursive: true })
-    writeFileSync(join(paths.model, 'model.bin'), '')
-    writeFileSync(paths.script, '')
+    mkdirSync(paths.bin, { recursive: true })
+    writeFileSync(paths.whisper, '')
+    mkdirSync(join(paths.root, 'whisper'), { recursive: true })
+    writeFileSync(paths.model, '')
+    writeFileSync(paths.vad, '')
   }
   return { paths, dir: join(root, 'space', 'link-reader') }
 }
 
-const deps = (base: ReturnType<typeof setup>, run: ExtensionRun, fetchImpl: typeof fetch, transcribeOn = true): Deps => ({ run, fetch: fetchImpl, paths: base.paths, dir: base.dir, transcribeOn })
+const deps = (base: ReturnType<typeof setup>, run: ExtensionRun, fetchImpl: typeof fetch, transcribeOn = true, os: NodeJS.Platform = 'darwin'): Deps => ({ run, fetch: fetchImpl, paths: base.paths, dir: base.dir, transcribeOn, os })
+
+// What whisper-cli writes with -oj -of <out>: <out>.json.
+const whisperJson = (args: string[], language: string, texts: string[]) =>
+  writeFileSync(`${args[args.indexOf('-of') + 1]}.json`, JSON.stringify({ result: { language }, transcription: texts.map((text) => ({ text })) }))
+// A reel's audio download (yt-dlp -f … -o …/audio.%(ext)s), as yt-dlp would leave it.
+const audioDownload = (args: string[], ext = 'm4a') => {
+  const out = args[args.indexOf('-o') + 1]!
+  writeFileSync(out.replace('%(ext)s', ext), 'audio')
+  return join(out, '..')
+}
 const ON = { transcribe: true, pictures: true }
 
 const YOUTUBE_INFO = {
@@ -149,48 +159,117 @@ describe('YouTube', () => {
 })
 
 describe('Instagram', () => {
-  it('a reel without captions is transcribed by Whisper, and the audio is deleted after', async () => {
+  it('a reel without captions is turned into WAV, transcribed by whisper.cpp with speech detection on, and the audio deleted after', async () => {
     const base = setup({ whisper: true })
     const calls: Call[] = []
     let audioDir = ''
     const run = fakeRun((command, args) => {
       if (args.includes('-J')) return { stdout: JSON.stringify(REEL_INFO) }
-      if (args.includes('-f')) {
-        const out = args[args.indexOf('-o') + 1]!
-        audioDir = join(out, '..')
-        writeFileSync(out.replace('%(ext)s', 'm4a'), 'audio')
+      if (args.includes('-f') && command === base.paths.ytdlp) {
+        audioDir = audioDownload(args)
         return {}
       }
-      if (command === base.paths.python) {
-        expect(existsSync(join(audioDir, 'audio.m4a'))).toBe(true)
-        return { stdout: JSON.stringify({ language: 'en', duration: 78, text: 'Is playing video games more important than a CS degree?' }) }
+      if (command === 'afconvert') {
+        expect(args).toEqual(['-f', 'WAVE', '-d', 'LEI16@16000', '-c', '1', join(audioDir, 'audio.m4a'), join(audioDir, 'speech.wav')])
+        writeFileSync(join(audioDir, 'speech.wav'), 'wav')
+        return {}
+      }
+      if (command === base.paths.whisper) {
+        expect(existsSync(join(audioDir, 'speech.wav'))).toBe(true)
+        whisperJson(args, 'en', [' Is playing video games', ' more important than a CS degree?'])
+        return {}
       }
       return { code: 1 }
     }, calls)
     const post = await readLink('https://www.instagram.com/reel/Dg_YEJhhDl-/?utm_source=ig_web_copy_link', ON, deps(base, run, fakeFetch({})))
-    expect(post).toMatchObject({ kind: 'video', author: 'level5esper', transcript: { source: 'whisper', language: 'en' } })
+    expect(post).toMatchObject({ kind: 'video', author: 'level5esper', transcript: { source: 'whisper', language: 'en', text: 'Is playing video games more important than a CS degree?' } })
     expect(post.title).toBeUndefined() // "Video by level5esper" isn't a title
     expect(post.handle).toBeUndefined()
     expect(audioDir).not.toBe('')
     expect(existsSync(audioDir)).toBe(false)
-    const whisper = calls.find((c) => c.command === base.paths.python)!
-    expect(whisper.args[0]).toBe(base.paths.script)
+    const download = calls.find((c) => c.command === base.paths.ytdlp && c.args.includes('-f'))!
+    expect(download.args[download.args.indexOf('-f') + 1]).toMatch(/^ba\[ext=m4a\]/) // AAC first: macOS decodes it without ffmpeg
+    const whisper = calls.find((c) => c.command === base.paths.whisper)!
+    expect(whisper.args).toEqual(expect.arrayContaining(['-m', base.paths.model, '--vad', '-vm', base.paths.vad, '-l', 'auto']))
+    expect(whisper.args.slice(whisper.args.indexOf('-vt'), whisper.args.indexOf('-vt') + 2)).toEqual(['-vt', '0.25'])
+    expect(calls.some((c) => /python|uv$/.test(c.command))).toBe(false)
   })
 
-  it('Whisper runs with Hugging Face switched off, so transcribing reaches nothing', async () => {
+  it("falls back to ffmpeg for audio macOS can't open", async () => {
     const base = setup({ whisper: true })
-    const envs: (Record<string, string> | undefined)[] = []
-    const run: ExtensionRun = async (command, args, options) => {
-      if (args.includes('-J')) return { code: 0, stdout: JSON.stringify(REEL_INFO), stderr: '' }
-      if (args.includes('-f')) {
-        writeFileSync(args[args.indexOf('-o') + 1]!.replace('%(ext)s', 'm4a'), 'audio')
-        return { code: 0, stdout: '', stderr: '' }
+    const calls: Call[] = []
+    const run = fakeRun((command, args) => {
+      if (args.includes('-J')) return { stdout: JSON.stringify(REEL_INFO) }
+      if (args.includes('-f') && command === base.paths.ytdlp) return void audioDownload(args, 'webm')
+      if (command === 'afconvert') return { code: 1, stderr: "Couldn't open input file" }
+      if (command === 'ffmpeg') {
+        if (args[0] === '-version') return {}
+        writeFileSync(args.at(-1)!, 'wav')
+        return {}
       }
-      envs.push(options?.env)
-      return { code: 0, stdout: '{"language":"en","text":"hi"}', stderr: '' }
-    }
-    await readLink('https://www.instagram.com/reel/Dg_YEJhhDl-/', ON, deps(base, run, fakeFetch({})))
-    expect(envs[0]).toMatchObject({ HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1', ORT_DISABLE_TELEMETRY: '1' })
+      if (command === base.paths.whisper) return void whisperJson(args, 'es', ['Hola'])
+      return { code: 1 }
+    }, calls)
+    const post = await readLink('https://www.instagram.com/reel/Dg_YEJhhDl-/', ON, deps(base, run, fakeFetch({})))
+    expect(post.transcript).toEqual({ source: 'whisper', language: 'es', text: 'Hola' })
+    expect(calls.find((c) => c.command === 'ffmpeg' && c.args[0] !== '-version')!.args).toEqual(expect.arrayContaining(['-ar', '16000', '-ac', '1']))
+  })
+
+  it("says so when the audio can't be decoded, rather than guessing", async () => {
+    const base = setup({ whisper: true })
+    const run = fakeRun((command, args) => {
+      if (args.includes('-J')) return { stdout: JSON.stringify(REEL_INFO) }
+      if (args.includes('-f') && command === base.paths.ytdlp) return void audioDownload(args, 'webm')
+      return { code: 1 } // afconvert fails, and there's no ffmpeg anywhere
+    })
+    const post = await readLink('https://www.instagram.com/reel/Dg_YEJhhDl-/', ON, deps(base, run, fakeFetch({}), true, 'darwin'))
+    expect(post.transcript).toBeUndefined()
+    expect(post.notes.join(' ')).toMatch(/No transcript: macOS couldn't open the video's webm audio, and ffmpeg, which could, isn't installed/)
+  })
+
+  it("on Linux without ffmpeg, it says transcribing needs it", async () => {
+    const base = setup({ whisper: true })
+    const calls: Call[] = []
+    const run = fakeRun((command, args) => {
+      if (args.includes('-J')) return { stdout: JSON.stringify(REEL_INFO) }
+      if (args.includes('-f') && command === base.paths.ytdlp) return void audioDownload(args)
+      return { code: 1 }
+    }, calls)
+    const post = await readLink('https://www.instagram.com/reel/Dg_YEJhhDl-/', ON, deps(base, run, fakeFetch({}), true, 'linux'))
+    expect(post.notes.join(' ')).toMatch(/needs ffmpeg, which isn't installed/)
+    expect(calls.some((c) => c.command === 'afconvert')).toBe(false)
+  })
+
+  it('a video with no speech says Whisper heard none, and a failing Whisper says why', async () => {
+    const base = setup({ whisper: true })
+    let fail = false
+    const run = fakeRun((command, args) => {
+      if (args.includes('-J')) return { stdout: JSON.stringify(REEL_INFO) }
+      if (args.includes('-f') && command === base.paths.ytdlp) return void audioDownload(args)
+      if (command === 'afconvert') return void writeFileSync(args.at(-1)!, 'wav')
+      if (command === base.paths.whisper) {
+        if (fail) return { code: 3, stderr: 'whisper_init: failed to load model\nerror: failed to initialize whisper context' }
+        return void whisperJson(args, 'en', []) // the speech detector found nothing to transcribe
+      }
+      return { code: 1 }
+    })
+    const quiet = await readLink('https://www.instagram.com/reel/Dg_YEJhhDl-/', ON, deps(base, run, fakeFetch({})))
+    expect(quiet.transcript).toBeUndefined()
+    expect(quiet.notes).toContain('Whisper heard no speech in the video.')
+    fail = true
+    const broken = await readLink('https://www.instagram.com/reel/Dg_YEJhhDl-/', ON, deps(base, run, fakeFetch({})))
+    expect(broken.notes.join(' ')).toMatch(/No transcript: Whisper failed: error: failed to initialize whisper context/)
+  })
+
+  it("with an old Python Whisper but no whisper.cpp, it says Whisper isn't installed and runs nothing", async () => {
+    const base = setup()
+    mkdirSync(join(base.paths.root, 'whisper', 'venv', 'bin'), { recursive: true })
+    writeFileSync(join(base.paths.root, 'whisper', 'venv', 'bin', 'python'), '')
+    const calls: Call[] = []
+    const run = fakeRun((_c, args) => (args.includes('-J') ? { stdout: JSON.stringify(REEL_INFO) } : { code: 1 }), calls)
+    const post = await readLink('https://www.instagram.com/reel/Dg_YEJhhDl-/', ON, deps(base, run, fakeFetch({})))
+    expect(post.notes.join(' ')).toMatch(/Whisper isn't installed yet/)
+    expect(calls).toHaveLength(1)
   })
 
   it('with transcription off, the reel is read and the missing transcript explained', async () => {

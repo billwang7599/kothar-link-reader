@@ -21,18 +21,19 @@ that reads a public link and returns what's there:
   post can only be seen signed in, it says so. yt-dlp runs with `--ignore-config --no-cookies`, so even your own
   yt-dlp config can't add cookies.
 - **It never downloads in the background.** yt-dlp and Whisper are installed only when you press **Install** on its
-  page in Settings, which shows their sizes first (about 40 MB for yt-dlp, about 955 MB more for Whisper and its
-  model). Downloads are checked against their published checksums. **Update yt-dlp** and **Remove programs** are there
-  too.
+  page in Settings, which shows their sizes first (about 40 MB for yt-dlp, about 276 MB more for Whisper and its
+  model, plus CMake for the build if the computer has none, deleted after). Every download is pinned and checked
+  against its SHA-256. **Update yt-dlp** and **Remove programs** are there too.
 - **It sends nothing anywhere except the site being read.** No service sits in between: no Jina, no Exa, no API keys.
-  Transcribing runs with Hugging Face switched off, so it reaches nothing at all.
+  Transcribing runs [whisper.cpp](https://github.com/ggml-org/whisper.cpp)'s `whisper-cli`, which only reads local
+  files: there's no Python, no onnxruntime and no telemetry, and it opens no network connections.
 - **It keeps only what the agent needs.** A video's audio is deleted as soon as it's transcribed. Each read is kept in
   the space's own folder, `chats/<space id>/link-reader/<site>-<post id>/`: `read.md` (what the agent got, uncut),
   `read.json` and any pictures. Reading the same link again replaces it; a failed read keeps nothing.
 
 ## Settings
 
-One switch: **Transcribe videos without captions** (on). Turning it off skips Whisper's 955 MB; videos without
+One switch: **Transcribe videos without captions** (on). Turning it off skips Whisper's 276 MB; videos without
 captions then come back without a transcript, and the agent is told why.
 
 ## What it uses
@@ -42,9 +43,9 @@ captions then come back without a transcript, and the agent is told why.
 | Use | Why |
 |---|---|
 | `tools` | The `read_link` tool. |
-| `setup` | Installing yt-dlp, and Whisper with its model, when you press Install. |
+| `setup` | Installing yt-dlp, and building Whisper and downloading its model, when you press Install. |
 | `settings` | The transcription switch, and the folder, disk use, Update and Remove on its page. |
-| `run` | Running yt-dlp and Whisper (and `tar`, to unpack uv while installing). |
+| `run` | Running yt-dlp, Whisper and the audio converter (`afconvert` on a Mac, else `ffmpeg`), and `tar`, CMake and the compiler while installing. |
 | `network` | Fetching the page or post being read, its pictures and captions, and the install's downloads. |
 | `files` | Saving pictures and transcripts, and deleting the audio. |
 | `readChats` | Finding the space a chat belongs to (`host.space`), so a subagent's reads stay with its space. |
@@ -54,14 +55,24 @@ captions then come back without a transcript, and the agent is told why.
 
 | Site | Route |
 |---|---|
-| YouTube, TikTok, Instagram, X videos | `yt-dlp -J` for the details, then one caption track fetched from the site, else the audio (`-f ba`) transcribed by faster-whisper's `small` model |
+| YouTube, TikTok, Instagram, X videos | `yt-dlp -J` for the details, then one caption track fetched from the site, else the audio (`-f ba`), turned into 16 kHz mono WAV and transcribed by whisper.cpp's `small` model |
 | Instagram pictures | yt-dlp lists each picture's full-size address; the post's public embed page is the fallback |
 | Web pages | One `fetch`, then [Readability](https://github.com/mozilla/readability) on [linkedom](https://github.com/WebReflection/linkedom), both bundled |
 | Reddit | `<post>.json` from reddit.com |
 | X text posts | `publish.twitter.com/oembed` |
 
-Whisper lives in a Python of its own, made with [uv](https://github.com/astral-sh/uv) inside Link Reader's folder, so
-it neither needs nor changes the computer's Python. Transcription isn't available on Windows yet.
+Whisper is [whisper.cpp](https://github.com/ggml-org/whisper.cpp) 1.9.6, built from its pinned source on your
+computer when you press Install (on a Mac with Metal, so it runs on the GPU). That needs a C++ compiler: on a Mac,
+Apple's Command Line Tools (`xcode-select --install`); Install says so if they're missing. It uses the `small` model
+(8-bit, `ggml-small-q8_0.bin`) and Silero's speech detector, which skips silence and music so Whisper doesn't make up
+words like "Thanks for watching" there; a video with no speech comes back saying so. The detector's threshold is
+0.25 rather than its default 0.5, which dropped speech over loud music.
+
+The audio is turned into the 16 kHz mono WAV whisper.cpp reads by macOS's own `afconvert`, or by `ffmpeg` when
+afconvert can't open it or on Linux. If neither can, the read says so.
+
+Earlier builds of Link Reader used faster-whisper in a Python of its own (about 955 MB). Install and Remove programs delete that
+old Python, its model and uv. Transcription isn't available on Windows yet.
 
 ## Developing
 

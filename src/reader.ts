@@ -1,13 +1,15 @@
 // Reading one link: the site's own route (yt-dlp for videos and posts, Reddit's public JSON, X's oEmbed, a plain fetch
 // for web pages), captions or a local transcript for videos, and pictures saved where the agent can look at them.
 // Every route either returns real content or throws a ReadError saying why it couldn't.
-import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { availableParallelism } from 'node:os'
 import { join } from 'node:path'
 import type { ExtensionRun } from '@kothar/extension-api'
 import { captionText, pickTrack, type Tracks } from './captions.ts'
 import { pageProblem, ReadError, ytdlpProblem } from './honest.ts'
 import { instagramCode, parseLink, readIdOf, siteOf, type Site } from './sites.ts'
-import { OFFLINE_ENV, whisperReady, type Paths } from './tools.ts'
+import { findProgram } from './setup.ts'
+import { whisperArgs, whisperReady, type Paths } from './tools.ts'
 import { fetchPage, readHtml, readWebPage, textOf, USER_AGENT } from './web.ts'
 import { parseHTML } from 'linkedom'
 
@@ -46,6 +48,7 @@ export type Deps = {
   dir: string // the space's link-reader folder: each read gets <dir>/<read id>/
   transcribeOn: boolean // the setting
   node?: string // a Node binary yt-dlp may use for YouTube's player code
+  os?: NodeJS.Platform // which way audio is decoded: macOS's own afconvert, else ffmpeg
   now?: () => Date
 }
 
@@ -170,6 +173,31 @@ async function captionsOf(deps: Deps, info: Info, post: Post): Promise<boolean> 
   }
 }
 
+// Turns the downloaded audio into the 16 kHz mono WAV whisper.cpp reads. On a Mac, its own afconvert does it (AAC in
+// .m4a or .mp4, and MP3), with nothing to install; otherwise, or for a format afconvert can't open, ffmpeg if the
+// computer has it.
+async function toWav(deps: Deps, input: string, wav: string) {
+  const mac = (deps.os ?? process.platform) === 'darwin'
+  if (mac) {
+    const got = await deps.run('afconvert', ['-f', 'WAVE', '-d', 'LEI16@16000', '-c', '1', input, wav], { timeoutMs: 10 * 60_000 }).catch(() => undefined)
+    if (got?.code === 0) return
+  }
+  const found = await findProgram(deps.run, 'ffmpeg', ['-version'])
+  const got = found
+    ? await deps.run(found, ['-nostdin', '-loglevel', 'error', '-y', '-i', input, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', wav], { timeoutMs: 10 * 60_000 })
+    : undefined
+  if (got?.code === 0) return
+  const kind = input.split('.').pop()
+  throw new ReadError(
+    'failed',
+    got
+      ? `couldn't turn the video's ${kind} audio into a form Whisper reads: ${got.stderr.trim().split('\n').pop()}`
+      : mac
+        ? `macOS couldn't open the video's ${kind} audio, and ffmpeg, which could, isn't installed`
+        : "turning a video's audio into a form Whisper reads needs ffmpeg, which isn't installed",
+  )
+}
+
 // One transcription at a time: Whisper takes every core it can get.
 let whisperQueue: Promise<unknown> = Promise.resolve()
 
@@ -179,7 +207,8 @@ async function transcribe(deps: Deps, url: string, site: Site, readDir: string, 
   try {
     const args = ytdlpArgs(deps, site, [
       '-f',
-      'ba/wa/w[acodec!=none]/b',
+      // AAC first: macOS opens it without ffmpeg.
+      'ba[ext=m4a]/ba[acodec^=mp4a]/ba/wa/w[acodec!=none]/b',
       '--max-filesize',
       '600M',
       ...(item ? ['--playlist-items', String(item)] : ['--no-playlist']),
@@ -191,14 +220,18 @@ async function transcribe(deps: Deps, url: string, site: Site, readDir: string, 
     if (got.code !== 0) throw ytdlpProblem(got.stderr, got.code)
     const audio = readdirSync(tmp).find((name) => name.startsWith('audio.') && !name.endsWith('.part'))
     if (!audio) throw new ReadError('failed', 'yt-dlp downloaded no audio')
-    const job = whisperQueue.then(() =>
-      deps.run(deps.paths.python, [deps.paths.script, join(tmp, audio), deps.paths.model], { env: OFFLINE_ENV, timeoutMs: 60 * 60_000 }),
-    )
+    const wav = join(tmp, 'speech.wav')
+    await toWav(deps, join(tmp, audio), wav)
+    const out = join(tmp, 'transcript')
+    const threads = Math.min(8, availableParallelism())
+    const job = whisperQueue.then(() => deps.run(deps.paths.whisper, whisperArgs(deps.paths, wav, out, threads), { timeoutMs: 60 * 60_000 }))
     whisperQueue = job.catch(() => {})
-    const { code, stdout, stderr } = await job
-    if (code !== 0) throw new ReadError('failed', `Whisper failed: ${stderr.trim().split('\n').pop() ?? `exit ${code}`}`)
-    const result = JSON.parse(stdout.trim().split('\n').pop() ?? '{}') as { language?: string; text?: string }
-    return { source: 'whisper', language: result.language, text: (result.text ?? '').trim() }
+    const { code, stderr } = await job
+    if (code !== 0) throw new ReadError('failed', `Whisper failed: ${stderr.trim().split('\n').pop() || `exit ${code}`}`)
+    if (!existsSync(`${out}.json`)) throw new ReadError('failed', 'Whisper finished without writing a transcript')
+    const result = JSON.parse(readFileSync(`${out}.json`, 'utf8')) as { result?: { language?: string }; transcription?: { text?: string }[] }
+    const text = (result.transcription ?? []).map((s) => (s.text ?? '').trim()).filter(Boolean).join(' ')
+    return { source: 'whisper', language: result.result?.language, text }
   } finally {
     // The audio is only for the transcript.
     rmSync(tmp, { recursive: true, force: true })
@@ -441,7 +474,7 @@ export async function readLink(input: string, options: ReadOptions, deps: Deps):
 }
 
 // Total bytes of a folder, for the settings readout.
-// Links count once, as links: a venv links its Python and lib64 to what's already counted.
+// Links count once, as links, so nothing linked is counted twice.
 export function sizeOf(path: string): number {
   if (!existsSync(path)) return 0
   const stat = lstatSync(path)

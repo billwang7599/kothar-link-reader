@@ -4,7 +4,8 @@
 // - tools: the read_link tool.
 // - settings: one switch, Transcribe videos without captions, and the page in Settings showing where its programs are.
 // - setup: installs yt-dlp, and Whisper with its model when transcription is on, only when the user presses Install.
-// - run: runs yt-dlp and Whisper (and tar, to unpack uv during the install).
+// - run: runs yt-dlp, Whisper (whisper.cpp's whisper-cli) and afconvert or ffmpeg to decode a video's audio; and, during
+//   the install, tar, CMake and the computer's compiler to build whisper-cli.
 // - network: fetches the page or post being read, its pictures and captions, and the install's downloads. Nothing
 //   else: no services in between, no background calls.
 // - files: saves pictures and transcripts (binary files host.storage can't write), and deletes the audio after.
@@ -58,7 +59,7 @@ export function createLinkReader(deps: { fetch: Deps['fetch'] } = { fetch: (...a
         key: 'transcribe',
         label: 'Transcribe videos without captions',
         description: 'Turns speech into text on this computer with Whisper.',
-        hint: 'Needs Whisper and its model, about 955 MB, installed with Install below. Nothing is sent anywhere to transcribe.',
+        hint: 'Needs Whisper and its model, about 275 MB, installed with Install below. Nothing is sent anywhere to transcribe.',
         type: 'boolean',
         default: true,
       },
