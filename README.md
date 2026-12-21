@@ -10,8 +10,16 @@ that reads a public link and returns what's there:
 - **Instagram posts and carousels:** the caption, poster, date and counts, with each picture saved full size in the
   space's folder and shown to the agent.
 - **X posts:** the text, author and date (X's public embed has no counts). Video posts are read like other videos.
-- **Reddit posts:** the title, text, score and top comments, from Reddit's public JSON. Reddit often blocks readers
-  that aren't signed in; when it does, Link Reader says so.
+- **Reddit posts:** the title, text, score and top comments, from Reddit's public JSON. Reddit blocks most readers
+  that aren't signed in (a 403 block page), so expect many Reddit links to fail; when one does, Link Reader says so.
+
+## What it needs
+
+- **A Kothar newer than 0.5.0.** Link Reader keeps its reads with each chat (the `chatFiles` use) and its setup finds
+  its own folder, and both arrive in a Kothar release after 0.5.0. Kothar 0.5.0 refuses to start it. It isn't in the
+  Marketplace yet for the same reason.
+- **To transcribe videos without captions:** a C++ compiler, to build whisper.cpp. On a Mac that's Apple's Command
+  Line Tools (`xcode-select --install`). Transcription doesn't work on Windows yet, and Link Reader has so far only been tried on a Mac.
 
 ## What it never does
 
@@ -71,8 +79,7 @@ words like "Thanks for watching" there; a video with no speech comes back saying
 The audio is turned into the 16 kHz mono WAV whisper.cpp reads by macOS's own `afconvert`, or by `ffmpeg` when
 afconvert can't open it or on Linux. If neither can, the read says so.
 
-Earlier builds of Link Reader used faster-whisper in a Python of its own (about 955 MB). Install and Remove programs delete that
-old Python, its model and uv. Transcription isn't available on Windows yet.
+Transcription isn't available on Windows yet.
 
 ## Developing
 
@@ -89,7 +96,7 @@ node scripts/live.mjs [--no-whisper] [--keep] [link…]   # real installs and re
 ```
 
 To try it in Kothar: Marketplace (**⌘⇧X**) → **⋯** → **Install from folder…**, pick this folder after `npm run build`,
-turn it on and restart.
+and turn it on.
 
 ## License
 
