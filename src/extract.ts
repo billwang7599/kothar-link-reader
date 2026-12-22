@@ -216,8 +216,9 @@ export function extractPage(doc: Document, href: string, opts: ExtractOptions): 
     }
   }
 
-  // Kijiji's listings, as its Apollo cache holds them; seller names live in profiles beside them.
-  const fromKijiji = (node: Record<string, any>, state: Record<string, any> | undefined): Listing | undefined => {
+  // Kijiji's listings, as its Apollo cache holds them; seller names live in profiles beside them. Only on Kijiji, and
+  // written so the page script built for another site leaves it out (scripts/page-scripts.mjs); so is Karrot's.
+  const fromKijiji = opts.site !== 'kijiji' ? undefined : (node: Record<string, any>, state: Record<string, any> | undefined): Listing | undefined => {
     if (!/Listing$/.test(String(node.__typename ?? '')) || typeof node.title !== 'string' || typeof node.url !== 'string') return undefined
     const price = node.price ?? {}
     const words: Record<string, string> = { CONTACT: 'Contact for price', FREE: 'Free', SWAP_TRADE: 'Swap / trade', PLEASE_CONTACT: 'Contact for price' }
@@ -240,7 +241,7 @@ export function extractPage(doc: Document, href: string, opts: ExtractOptions): 
   }
 
   // Karrot's articles (daangn.com, karrotmarket.com), as its pages' data holds them.
-  const fromKarrot = (node: Record<string, any>): Listing | undefined => {
+  const fromKarrot = opts.site !== 'karrot' ? undefined : (node: Record<string, any>): Listing | undefined => {
     if (typeof node.title !== 'string' || !('price' in node) || !(node.nodeId || node.priceDescription !== undefined || node.thumbnail || Array.isArray(node.images))) return undefined
     if (node.listingType !== undefined && node.listingType !== 'sell') return undefined
     const nodeId = clean(node.nodeId)
@@ -302,7 +303,7 @@ export function extractPage(doc: Document, href: string, opts: ExtractOptions): 
   for (const blob of blobs) {
     const state = isObject(blob) ? (blob.props?.pageProps?.__APOLLO_STATE__ ?? blob.__APOLLO_STATE__) : undefined
     walk(blob, (node) => {
-      const listing = fromFacebook(node) ?? (opts.site === 'kijiji' ? fromKijiji(node, state) : undefined) ?? (opts.site === 'karrot' ? fromKarrot(node) : undefined)
+      const listing = fromFacebook(node) ?? fromKijiji?.(node, state) ?? fromKarrot?.(node)
       if (listing) {
         add(listing)
         return true

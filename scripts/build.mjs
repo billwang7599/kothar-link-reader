@@ -2,6 +2,7 @@
 // built-ins, as Kothar requires.
 import { readFile } from 'node:fs/promises'
 import { build } from 'esbuild'
+import { pageScripts } from './page-scripts.mjs'
 
 // linkedom's ShadowRoot names its constructor's parameter `host`, which a reader of main.mjs (and scripts/check.mjs)
 // would take for a call on the extension's host. Renamed here; it changes nothing it does.
@@ -25,5 +26,7 @@ await build({
   legalComments: 'inline',
   banner: { js: "// Kothar's Link Reader extension (MIT). Source: https://github.com/billwang7599/kothar-link-reader" },
   plugins: [renameHost],
+  // The extractor browser_eval sends, per site and minified (page-scripts.mjs).
+  define: { LINK_READER_PAGE_SCRIPTS: JSON.stringify(JSON.stringify(await pageScripts())) },
   logLevel: 'info',
 })

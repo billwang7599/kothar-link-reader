@@ -91,7 +91,8 @@ export async function readViaBrowser(route: BrowserRoute | undefined, url: URL, 
   const isListing = market && listingIdOf(url, site) !== undefined
   let got: Extracted
   try {
-    got = await readInBrowser(route, url.href, optionsFor(site, isListing, BROWSER_TEXT_MAX))
+    // A marketplace page's text is used only when its listings weren't found, so it comes back only then.
+    got = await readInBrowser(route, url.href, optionsFor(site, isListing, BROWSER_TEXT_MAX), !market)
   } catch (error) {
     const failure = error instanceof ReadError ? error : new ReadError('failed', (error as Error).message)
     throw new ReadError(failure.kind, `${why}, and reading it in your Chrome failed too: ${failure.message.replace(/\.$/, '')}`)

@@ -109,7 +109,7 @@ Two switches:
 | Reddit | `<post>.json` from reddit.com |
 | X text posts | `publish.twitter.com/oembed` |
 | Marketplaces | One `fetch`, then the listing details from the page's JSON-LD and its own data (Kijiji's Next.js data, Karrot's Remix data, Facebook's script data) or, for eBay, from what the page shows |
-| Any page a plain read can't get | In your Chrome through Browser: a background tab, `browser_eval` running the same extractor in the page and handing its result back in parts (one answer is cut at 8,000 characters), then the tab closed |
+| Any page a plain read can't get | In your Chrome through Browser: a background tab, `browser_eval` running the same extractor in the page (only the site's own parser, minified) and handing its result back in parts (one answer is cut at 8,000 characters; a big result is gzipped first, and a marketplace page's text stays behind once its listings are found), then the tab closed |
 
 Whisper is [whisper.cpp](https://github.com/ggml-org/whisper.cpp) 1.9.6, built from its pinned source on your
 computer when you press Install (on a Mac with Metal, so it runs on the GPU). That needs a C++ compiler: on a Mac,

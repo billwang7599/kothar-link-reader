@@ -2,9 +2,9 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseHTML } from 'linkedom'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ExtensionRun } from '@kothar/extension-api'
-import { firstScript, tabsOf, type BrowserRoute } from './browser.ts'
+import { extractorFor, firstScript, tabsOf, type BrowserRoute } from './browser.ts'
 import { extractPage, type ExtractOptions } from './extract.ts'
 import { formatPost } from './format.ts'
 import { failureText, ReadError } from './honest.ts'
@@ -280,7 +280,7 @@ describe('reading in your Chrome through Browser', () => {
     expect(chrome.yours()).toBeUndefined()
   })
 
-  it('a big search comes back in parts, each under the 8,000 characters Browser hands back', async () => {
+  it('a big search comes back gzipped, in one part under the 8,000 characters Browser hands back', async () => {
     const url = 'https://www.karrotmarket.com/ca/buy-sell/all/?search=bike'
     const items = Array.from({ length: 50 }, (_, i) => ({
       '@type': 'ListItem',
@@ -292,7 +292,8 @@ describe('reading in your Chrome through Browser', () => {
     const post = await readLink(url, ON, deps(fetchImpl, route(chrome)))
     expect(post.listings).toHaveLength(50)
     expect(post.listings![49]).toMatchObject({ title: expect.stringMatching(/^자전거 49 "quoted" \\ 긴 설명/), price: 'CA$59' })
-    expect(chrome.results.length).toBeGreaterThan(2)
+    expect(chrome.results).toHaveLength(1)
+    expect(JSON.parse(chrome.results[0]!)).toMatchObject({ gzip: true })
     for (const result of chrome.results) expect(result.length).toBeLessThanOrEqual(8000)
     expect(chrome.tabs).toEqual([])
   })
@@ -357,10 +358,15 @@ describe('reading in your Chrome through Browser', () => {
     expect(chrome.calls).toEqual([])
   })
 
-  it('the script Browser runs carries the whole extractor, with nothing from outside it', () => {
-    const script = firstScript({ site: 'ebay', listing: false, textMax: 10, maxListings: 5 })
-    expect(script).toContain('function extractPage(')
-    expect(script.length).toBeLessThan(40_000)
+  it("the script Browser runs carries only its own site's parser, minified", () => {
+    const script = (site: string) => firstScript({ site, listing: false, textMax: 10, maxListings: 5 })
+    // Each site's own marks: eBay's result cards, Kijiji's Apollo listings, Karrot's articles.
+    const marks = { ebay: 's-item__title', kijiji: 'posterInfo', karrot: 'priceDescription' }
+    for (const site of ['facebook', 'karrot', 'kijiji', 'ebay', 'web']) {
+      for (const [owner, mark] of Object.entries(marks)) expect(script(site).includes(mark), `${site} script has ${owner}'s ${mark}`).toBe(owner === site)
+      // About 19,700 characters when it carried the whole extractor, comments and all.
+      expect(script(site).length).toBeLessThan(11_000)
+    }
   })
 
   it("reads Browser's tab list", () => {
@@ -370,6 +376,103 @@ describe('reading in your Chrome through Browser', () => {
       { id: 't3', whose: 'free' },
     ])
   })
+})
+
+// Fewer Browser steps per read: each browser_eval is a step in the chat's Activity, and a round trip to Chrome.
+describe('Browser steps per read', () => {
+  // Words that don't repeat the way a test page's usually do, so gzip does about as well as on a real page.
+  let seed = 7
+  const random = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648
+  const vocabulary = Array.from({ length: 3000 }, (_, i) => Array.from({ length: 3 + (i % 7) }, () => 'abcdefghijklmnopqrstuvwxyz'[Math.floor(random() * 26)]).join(''))
+  const words = (n: number) => Array.from({ length: n }, () => vocabulary[Math.floor(random() * vocabulary.length)]).join(' ')
+  const longText = (paragraphs: number) => Array.from({ length: paragraphs }, (_, i) => `<p>${i}: ${words(14)} "quoted" \\ ${i % 9 ? '' : '긴 설명'}</p>`).join('')
+  const blocked = (origin: string) => fakeFetch({ [origin]: { status: 403, body: fixture('cloudflare.html') } })
+  const steps = (chrome: ReturnType<typeof fakeChrome>) => chrome.calls.map((c) => `${c.name} ${c.input.action ?? ''}`.trim())
+  const evals = (chrome: ReturnType<typeof fakeChrome>) => chrome.calls.filter((c) => c.name === 'browser_eval').length
+
+  it("a marketplace search on a long page: the page's text stays in Chrome, so 50 listings come back in two steps", async () => {
+    const url = 'https://www.karrotmarket.com/ca/buy-sell/all/?search=bike'
+    const items = Array.from({ length: 50 }, (_, i) => ({
+      '@type': 'ListItem',
+      item: { '@type': 'Product', name: `bike ${i} ${words(8)}`, description: words(40), url: `https://www.karrotmarket.com/ca/buy-sell/item${i}abcdef/`, offers: { price: String(10 + i), priceCurrency: 'CAD' } },
+    }))
+    const page = `<html><head><title>bike</title><script type="application/ld+json">${JSON.stringify({ '@type': 'ItemList', itemListElement: items })}</script></head><body><main>${longText(800)}</main></body></html>`
+    const chrome = fakeChrome({ [url]: page }, { tabs: [{ url: 'https://example.com/', yours: true }] })
+    const post = await readLink(url, ON, deps(blocked('https://www.karrotmarket.com/'), route(chrome)))
+    expect(post.listings).toHaveLength(50)
+    expect(post.listings![49]).toMatchObject({ title: expect.stringMatching(/^bike 49 /), description: items[49]!.item.description, price: 'CA$59' })
+    // It took 13 browser_eval calls (18 steps) when the page's text came along.
+    expect(steps(chrome)).toEqual(['browser_tabs list', 'browser_open', 'browser_eval', 'browser_eval', 'browser_tabs list', 'browser_tabs close', 'browser_tabs switch'])
+  })
+
+  it("a long page read as text: gzipped, in a third as many parts, each under Browser's 8,000 characters, its text the same", async () => {
+    const url = 'https://news.example.com/story'
+    const page = `<html><head><title>Long</title></head><body><main>${longText(1000)}</main></body></html>`
+    const chrome = fakeChrome({ [url]: page })
+    const post = await readLink(url, ON, deps(blocked('https://news.example.com/'), route(chrome)))
+    const plain = extractPage(parseHTML(page).document as unknown as Document, url, { site: 'web', listing: false, textMax: 60_000, maxListings: 50 })
+    expect(post.text).toBe(plain.text)
+    expect(post.text).toHaveLength(60_000)
+    // It took 9 browser_eval calls (14 steps) as plain JSON.
+    expect(evals(chrome)).toBeLessThanOrEqual(5)
+    for (const result of chrome.results) {
+      expect(result.length).toBeLessThanOrEqual(8000)
+      expect(JSON.parse(result)).toMatchObject({ gzip: true })
+    }
+    expect(chrome.tabs).toEqual([])
+  })
+
+  it("a page that can't gzip hands its result back as plain JSON parts, the same", async () => {
+    const url = 'https://news.example.com/story'
+    const page = `<html><head><title>Long</title></head><body><main>${longText(300)}</main></body></html>`
+    const chrome = fakeChrome({ [url]: page })
+    vi.stubGlobal('CompressionStream', undefined)
+    try {
+      const post = await readLink(url, ON, deps(blocked('https://news.example.com/'), route(chrome)))
+      const plain = extractPage(parseHTML(page).document as unknown as Document, url, { site: 'web', listing: false, textMax: 60_000, maxListings: 50 })
+      expect(post.text).toBe(plain.text)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(evals(chrome)).toBeGreaterThan(1)
+    for (const result of chrome.results) {
+      expect(result.length).toBeLessThanOrEqual(8000)
+      expect(JSON.parse(result).gzip).toBeUndefined()
+    }
+    expect(chrome.tabs).toEqual([])
+  })
+
+  it("a small listing takes one browser_eval and six steps in all", async () => {
+    const url = 'https://www.facebook.com/marketplace/item/880000000000001/'
+    const chrome = fakeChrome({ [url]: fixture('facebook-listing.html') }, { tabs: [{ url: 'https://example.com/', yours: true }] })
+    const fetchImpl = fakeFetch({ 'https://www.facebook.com/': { status: 400, body: '<html><body>Error</body></html>' } })
+    await readLink(url, ON, deps(fetchImpl, route(chrome)))
+    expect(steps(chrome)).toEqual(['browser_tabs list', 'browser_open', 'browser_eval', 'browser_tabs list', 'browser_tabs close', 'browser_tabs switch'])
+    expect(JSON.parse(chrome.results[0]!).gzip).toBeUndefined()
+  })
+
+  // The minified per-site extractor finds what extractPage finds, on every site's pages.
+  const pages: [string, string, string, boolean][] = [
+    ['kijiji-listing.html', 'https://www.kijiji.ca/v-road-bike/hamilton/steel-road-bike/1700000001', 'kijiji', true],
+    ['kijiji-search.html', 'https://www.kijiji.ca/b-canada/road-bike/k0l0', 'kijiji', false],
+    ['karrot-listing.html', 'https://www.karrotmarket.com/ca/buy-sell/gh78ij90kl12/', 'karrot', true],
+    ['karrot-search.html', 'https://www.karrotmarket.com/ca/buy-sell/all/?search=bike', 'karrot', false],
+    ['daangn-listing.html', 'https://www.daangn.com/kr/buy-sell/%EC%A0%91%EC%9D%B4%EC%8B%9D-%EC%9E%90%EC%A0%84%EA%B1%B0-ab1cd2ef3/', 'karrot', true],
+    ['ebay-listing.html', 'https://www.ebay.com/itm/226000000001', 'ebay', true],
+    ['ebay-search.html', 'https://www.ebay.com/sch/i.html?_nkw=road+bike', 'ebay', false],
+    ['facebook-listing.html', 'https://www.facebook.com/marketplace/item/880000000000001/', 'facebook', true],
+    ['facebook-search.html', 'https://www.facebook.com/marketplace/toronto/search/?query=road%20bike', 'facebook', false],
+    ['facebook-search-dom.html', 'https://www.facebook.com/marketplace/toronto/search/?query=road%20bike', 'facebook', false],
+    ['facebook-login.html', 'https://www.facebook.com/marketplace/item/1/', 'facebook', true],
+    ['article.html', 'https://news.example.com/story', 'web', false],
+  ]
+  for (const [name, href, site, listing] of pages)
+    it(`the ${site} page script reads ${name} as extractPage does`, () => {
+      const options = { site, listing, textMax: 60_000, maxListings: 50 }
+      const doc = () => parseHTML(fixture(name)).document as unknown as Document
+      const built = new Function(`return (${extractorFor(site)})`)() as typeof extractPage
+      expect(built(doc(), href, options)).toEqual(extractPage(doc(), href, options))
+    })
 })
 
 describe('the tool', () => {
