@@ -11,6 +11,7 @@ export type FailureKind =
   | 'empty' // the site answered, but with nothing to read
   | 'unsupported' // not a link Link Reader can read
   | 'setup' // a tool it needs isn't installed yet
+  | 'needs-browser' // a plain read failed, and reading it in the user's Chrome would need Browser connected (or the setting on)
   | 'failed' // anything else, with the tool's own message
 
 export class ReadError extends Error {
@@ -31,17 +32,19 @@ export const FAILURE_TITLES: Record<FailureKind, string> = {
   empty: 'Nothing to read',
   unsupported: "Can't read this link",
   setup: 'Setup needed',
+  'needs-browser': 'Needs Browser',
   failed: 'Failed',
 }
 
 // What the agent should do next, after the reason.
 export const NEXT_STEP: Partial<Record<FailureKind, string>> = {
-  blocked: "Don't guess what the page says. Tell the user the site blocked automated reading.",
-  login: 'Link Reader never signs in. Tell the user this post can only be seen signed in.',
+  blocked: "Don't guess what the page says. Tell the user the site blocked automated reading, as the reason above says.",
+  login: "Don't guess what it says. Tell the user it needs a sign-in, as the reason above says.",
   private: 'Link Reader reads public content only. Tell the user it is private.',
   browser: "If the user has Kothar's Browser extension, you can open the link there; otherwise tell the user.",
   'rate-limited': 'Wait before trying this site again; retrying now makes the block last longer.',
   empty: "Don't guess what the page says.",
+  'needs-browser': "Don't guess what it says. Tell the user what the reason above says, or open the link with your own browser tools if you have them.",
   setup: "Ask the user to open Settings → Extensions → Link Reader's Options… and press Install.",
 }
 
@@ -119,6 +122,21 @@ export function ytdlpProblem(stderr: string, code: number | null): ReadError {
   if (/unsupported url/i.test(text)) return new ReadError('unsupported', `yt-dlp doesn't know this kind of link${why}`)
   if (code === null) return new ReadError('failed', `yt-dlp took too long${why}`)
   return new ReadError('failed', `yt-dlp couldn't read it${why}`)
+}
+
+// Bot checks that come as a page of their own, known by what's in its HTML rather than its words (it often has none
+// until its script runs). Only on a small page: a real page may load the same vendor's script.
+const CHALLENGES: [RegExp, string][] = [
+  [/AwsWafIntegration|\.awswaf\.com\//, 'an AWS bot check'],
+  [/captcha-delivery\.com/, 'a DataDome bot check'],
+  [/id="px-captcha"|\/px\/captcha/, 'a PerimeterX bot check'],
+  [/<title>\s*Pardon Our Interruption/i, 'its "Pardon Our Interruption" bot check'],
+  [/_Incapsula_Resource|incapsula incident/i, 'an Imperva bot check'],
+]
+export function challengeOf(html: string): ReadError | undefined {
+  if (html.length > 60_000) return undefined
+  const hit = CHALLENGES.find(([pattern]) => pattern.test(html))
+  return hit && new ReadError('blocked', `the site answered with ${hit[1]} instead of the page`)
 }
 
 export function failureText(url: string, error: ReadError): string {

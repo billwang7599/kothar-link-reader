@@ -2,7 +2,7 @@
 // Readability, the reader view's engine). No service sits in between.
 import { Readability } from '@mozilla/readability'
 import { parseHTML } from 'linkedom'
-import { pageProblem, ReadError } from './honest.ts'
+import { challengeOf, pageProblem, ReadError } from './honest.ts'
 
 export const USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15 KotharLinkReader/1.0'
@@ -166,6 +166,8 @@ export async function readWebPage(fetchImpl: Fetch, url: string): Promise<Page> 
     if (problem) throw problem
     return { url: finalUrl, text: body.trim(), contentType }
   }
+  const challenge = challengeOf(body)
+  if (challenge) throw challenge
   const page = readHtml(body, finalUrl)
   const problem = pageProblem({ status, finalUrl, title: page.title, text: page.text })
   if (problem?.kind === 'empty' && needsBrowser(body, page.text))
