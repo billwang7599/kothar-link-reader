@@ -209,6 +209,22 @@ describe('reading a listing or a search page', () => {
     expect(got.login).toBe(false)
   })
 
+  it("Facebook: a listing whose page keeps its photos apart from its title gets them all, in the page's order", () => {
+    const got = extract('facebook-listing-split.html', 'https://www.facebook.com/marketplace/item/880000000000003/', { site: 'facebook', listing: true })
+    expect(got.listing).toMatchObject({
+      title: 'Specialized Hard Rock Bike',
+      price: 'CA$150',
+      location: 'Toronto, ON',
+      seller: 'Sam Example',
+      condition: 'Used - Good',
+      photos: ['https://scontent.example-fb.net/v/t39/1.jpg?stp=p720', 'https://scontent.example-fb.net/v/t45/2.jpg?stp=p720', 'https://scontent.example-fb.net/v/t45/3.jpg?stp=p720'],
+    })
+    // Built for Facebook alone, as Browser sends it, the script finds them too.
+    const page = parseHTML(fixture('facebook-listing-split.html')).document
+    const built = new Function('document', 'href', 'opts', `return (${extractorFor('facebook')})(document, href, opts)`)
+    expect(built(page, 'https://www.facebook.com/marketplace/item/880000000000003/', { site: 'facebook', listing: true, textMax: 2000, maxListings: 50 }).listing.photos).toHaveLength(3)
+  })
+
   it("Facebook: a search page from its data, or from its links when the data's gone", () => {
     const data = extract('facebook-search.html', 'https://www.facebook.com/marketplace/toronto/search/?query=road%20bike', { site: 'facebook' })
     expect(data.listings.map((l) => [l.title, l.price, l.location, l.url])).toEqual([
@@ -236,6 +252,20 @@ describe('the plain route', () => {
     const { reply } = formatPost(post, '/tmp/x')
     expect(reply).toContain('Read https://www.kijiji.ca/b-canada/road-bike/k0l0 (Kijiji search: 2 listings)')
     expect(reply).toContain('1. Steel road bike — CA$325 · Used, good · Dunnville, ON N1A 0A0 · seller Sam · posted 2026-12-01T18:56:03Z')
+  })
+
+  it("reads a Facebook Marketplace listing with one plain fetch, sent the way a browser sends a pasted link (it answers 400 otherwise)", async () => {
+    const seen: string[] = []
+    const page = fakeFetch({ 'https://www.facebook.com/': { body: fixture('facebook-listing-split.html') } }, seen)
+    const facebook = (async (input: string | URL | Request, init?: RequestInit) => {
+      const headers = new Headers(init?.headers)
+      if (headers.get('sec-fetch-site') !== 'none') return new Response('<html><title>Error</title></html>', { status: 400 })
+      return page(input, init)
+    }) as typeof fetch
+    const post = await readLink('https://www.facebook.com/marketplace/item/880000000000003/', ON, deps(facebook))
+    expect(seen).toHaveLength(1)
+    expect(post).toMatchObject({ site: 'facebook', kind: 'listing', listing: { title: 'Specialized Hard Rock Bike', price: 'CA$150' } })
+    expect(post.listing?.photos).toHaveLength(3)
   })
 
   it("reads an eBay listing's description from its own page", async () => {

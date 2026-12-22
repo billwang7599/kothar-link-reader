@@ -23,13 +23,18 @@ export type Page = {
 
 type Fetch = typeof fetch
 
-export async function fetchPage(fetchImpl: Fetch, url: string, accept = 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5'): Promise<{ status: number; finalUrl: string; contentType: string; body: string }> {
+export async function fetchPage(
+  fetchImpl: Fetch,
+  url: string,
+  accept = 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5',
+  extraHeaders: Record<string, string> = {},
+): Promise<{ status: number; finalUrl: string; contentType: string; body: string }> {
   let response: Response
   try {
     response = await fetchImpl(url, {
       redirect: 'follow',
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-      headers: { 'user-agent': USER_AGENT, accept, 'accept-language': 'en-US,en;q=0.9' },
+      headers: { 'user-agent': USER_AGENT, accept, 'accept-language': 'en-US,en;q=0.9', ...extraHeaders },
     })
   } catch (error) {
     const cause = (error as { cause?: { code?: string } }).cause?.code

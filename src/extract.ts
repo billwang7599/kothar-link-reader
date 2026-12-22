@@ -300,6 +300,8 @@ export function extractPage(doc: Document, href: string, opts: ExtractOptions): 
     })
   // A listing page's one Product without an address of its own is the page's listing.
   if (opts.listing && products.length === 1 && !products[0]!.id) products[0]!.id = pageId
+  // Facebook splits a listing's page over pieces with the listing's id: its photos come in one without a title.
+  const facebookPhotos = new Map<string, string[]>()
   for (const blob of blobs) {
     const state = isObject(blob) ? (blob.props?.pageProps?.__APOLLO_STATE__ ?? blob.__APOLLO_STATE__) : undefined
     walk(blob, (node) => {
@@ -308,7 +310,17 @@ export function extractPage(doc: Document, href: string, opts: ExtractOptions): 
         add(listing)
         return true
       }
+      if (opts.site === 'facebook' && Array.isArray(node.listing_photos) && typeof node.id === 'string') {
+        const photos = node.listing_photos.map((p: any) => absolute(p?.image?.uri ?? p?.uri)).filter((u: string | undefined): u is string => !!u)
+        facebookPhotos.set(node.id, [...(facebookPhotos.get(node.id) ?? []), ...photos])
+        return true
+      }
     })
+  }
+  for (const l of found) {
+    const photos = l.id ? facebookPhotos.get(l.id) : undefined
+    // The photos piece has them all, in the page's order, the first one included.
+    if (photos?.length) l.photos = unique([...photos, ...l.photos])
   }
 
   // What the page shows, for sites whose data isn't in the page as JSON (eBay), or a browser page that dropped it.

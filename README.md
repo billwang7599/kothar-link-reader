@@ -40,7 +40,7 @@ Tried from a Mac on 22 December 2026, with a plain fetch (no sign-in):
 | Karrot, outside Korea (karrotmarket.com) | Listings and search pages read in full. | Not needed. |
 | Karrot in Korea (daangn.com) | Blocked: an AWS bot check answers instead of the page. | Read in your Chrome; daangn's pages have the same shape as karrotmarket.com's. |
 | eBay | Blocked: every page, the home page included, answers 403. | Read in your Chrome: a search page's cards, and a listing's details. A listing's description is on a page of its own; through Browser, Link Reader gives its address. |
-| Facebook Marketplace | Blocked: it answers 400 to anyone not signed in. | Read in your Chrome, signed in, from the data Facebook's own page carries, else from the listing links it shows. |
+| Facebook Marketplace | Listings (every photo) and search pages (the first 15 or so) read from the page's own data, when the fetch says it's a link typed or pasted in, as a browser does; Facebook answers 400 otherwise. | Only when the plain read fails: read in your Chrome, signed in, from the same data, else from the listing links it shows. |
 
 The Browser column hasn't been tried on the live sites yet, only on saved pages in the tests. Sites change their pages
 often; when one does, a read may come back with fewer details, or fail and say so.

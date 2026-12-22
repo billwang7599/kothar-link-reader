@@ -18,6 +18,10 @@ type Fetch = typeof fetch
 export const MAX_LISTINGS = 50
 export const BROWSER_TEXT_MAX = 60_000
 export const SETTING_LABEL = 'Use Browser for pages that need sign-in'
+// What a browser sends for a link typed or pasted in. Facebook Marketplace answers 400 without it, and its page with
+// the listings with it. Only for marketplace pages, so other sites' reads stay as tested (Instagram's embed page changes
+// with it).
+export const NAVIGATION_HEADERS: Readonly<Record<string, string>> = { 'sec-fetch-site': 'none' }
 
 // The failures worth a second try in the user's Chrome: what a signed-in, real browser gets past.
 export const BROWSER_HELPS: ReadonlySet<FailureKind> = new Set(['blocked', 'login', 'browser', 'empty', 'rate-limited'])
@@ -42,7 +46,7 @@ function postOf(site: MarketSite, url: URL, id: string, got: Extracted, notes: s
 // What a marketplace page is, from a plain fetch: its listing or listings, or a ReadError saying why there are none.
 export async function readMarketplace(fetchImpl: Fetch, url: URL, site: MarketSite, id: string): Promise<Post> {
   const isListing = listingIdOf(url, site) !== undefined
-  const { status, finalUrl, body } = await fetchPage(fetchImpl, url.href)
+  const { status, finalUrl, body } = await fetchPage(fetchImpl, url.href, undefined, NAVIGATION_HEADERS)
   const name = SITE_NAMES[site]
   const challenge = challengeOf(body)
   if (challenge) throw challenge
