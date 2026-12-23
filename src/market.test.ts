@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { parseHTML } from 'linkedom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ExtensionRun } from '@kothar/extension-api'
-import { extractorFor, firstScript, tabsOf, type BrowserRoute } from './browser.ts'
+import { extractorFor, firstScript, SETTLE_TRIES, tabsOf, WAIT_SCRIPT, type BrowserRoute } from './browser.ts'
 import { extractPage, type ExtractOptions } from './extract.ts'
 import { formatPost } from './format.ts'
 import { failureText, ReadError } from './honest.ts'
@@ -16,6 +16,16 @@ import { pathsOf } from './tools.ts'
 const fixture = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8')
 const extract = (name: string, href: string, options: Partial<ExtractOptions> & { site: string }) =>
   extractPage(parseHTML(fixture(name)).document as unknown as Document, href, { listing: false, textMax: 2000, maxListings: 50, ...options })
+
+const AsyncFunction = (async () => {}).constructor as new (body: string) => unknown
+const isExpression = (script: string) => {
+  try {
+    new AsyncFunction(`return (${script}\n)`)
+    return true
+  } catch {
+    return false
+  }
+}
 
 const cleanups: string[] = []
 afterEach(() => {
@@ -38,8 +48,10 @@ function fakeFetch(routes: Record<string, Route>, seen: string[] = []): typeof f
 
 // The user's Chrome as Browser's tools show it to one chat: tabs with short ids, the chat's own tab ("yours"), pages
 // from fixtures, and browser_eval running its script in the page, its result cut at 8,000 characters as Browser cuts it.
-type Tab = { id: string; url: string; doc?: Document; kept: Record<string, unknown> }
-function fakeChrome(pages: Record<string, string>, options: { tabs?: { url: string; yours?: boolean }[]; failOpen?: string } = {}) {
+type Tab = { id: string; url: string; doc?: Document; kept: Record<string, unknown>; finish?: () => void }
+// later: a page that a bot check reloads into the given page during the first wait after it opened (Chrome passing the
+// check by itself). loading: a page Browser hands back still streaming in, parsed only once a script runs in it.
+function fakeChrome(pages: Record<string, string>, options: { tabs?: { url: string; yours?: boolean }[]; failOpen?: string; later?: Record<string, string>; loading?: Record<string, string> } = {}) {
   const tabs: Tab[] = []
   let next = 1
   let yours: string | undefined
@@ -60,6 +72,18 @@ function fakeChrome(pages: Record<string, string>, options: { tabs?: { url: stri
     tab.url = url
     tab.doc = pages[url] !== undefined ? (parseHTML(pages[url]!).document as unknown as Document) : undefined
     tab.kept = {}
+    tab.finish = undefined
+    const full = options.loading?.[url]
+    if (full !== undefined) {
+      const doc = parseHTML('<!doctype html><html><head></head><body></body></html>').document
+      Object.defineProperty(doc, 'readyState', { value: 'loading', configurable: true })
+      tab.doc = doc as unknown as Document
+      tab.finish = () => {
+        doc.documentElement.innerHTML = parseHTML(full).document.documentElement.innerHTML
+        Object.defineProperty(doc, 'readyState', { value: 'interactive', configurable: true })
+        doc.dispatchEvent(new (parseHTML('').Event)('DOMContentLoaded'))
+      }
+    }
   }
   const call = async (name: string, input: Record<string, unknown>): Promise<unknown> => {
     calls.push({ name, input })
@@ -87,7 +111,19 @@ function fakeChrome(pages: Record<string, string>, options: { tabs?: { url: stri
       const tab = mine()!
       if (!tab.doc) throw new Error('Runtime.evaluate: no page')
       const script = String(input.script)
-      const body = script.startsWith('const ') ? script : `return (${script})`
+      if (script === WAIT_SCRIPT) {
+        const reloaded = options.later?.[tab.url]
+        if (reloaded === undefined) return 'null'
+        delete options.later![tab.url]
+        tab.doc = parseHTML(reloaded).document as unknown as Document
+        tab.kept = {}
+        throw new Error('Runtime.evaluate: Inspected target navigated or closed')
+      }
+      const finish = tab.finish
+      tab.finish = undefined
+      if (finish) setImmediate(finish)
+      // As Browser does: a script that parses as one expression is returned, else it's a function body.
+      const body = isExpression(script) ? `return (${script}\n)` : script
       const page = { document: tab.doc, location: { href: tab.url }, globalThis: Object.assign(tab.kept, { document: tab.doc }) }
       const value = await new Function('document', 'location', 'globalThis', `return (async function () { ${body}\n })()`)(page.document, page.location, page.globalThis)
       const text = JSON.stringify(value)
@@ -176,6 +212,29 @@ describe('reading a listing or a search page', () => {
   it('Karrot in Korea (daangn.com): Korean text and won', () => {
     const got = extract('daangn-listing.html', 'https://www.daangn.com/kr/buy-sell/%EC%A0%91%EC%9D%B4%EC%8B%9D-%EC%9E%90%EC%A0%84%EA%B1%B0-ab1cd2ef3/', { site: 'karrot', listing: true })
     expect(got.listing).toMatchObject({ title: '접이식 자전거', price: '₩150,000', location: '역삼동', seller: '당근이', condition: 'Used' })
+  })
+
+  it("Karrot in Korea (daangn.com): a search page's data gives every listing its place and date, not only the cards on show", () => {
+    const got = extract('daangn-search-remix.html', 'https://www.daangn.com/kr/search/buy-sell/?q=%EC%9E%90%EC%A0%84%EA%B1%B0', { site: 'karrot' })
+    expect(got.listings.map((l) => [l.id, l.price, l.location, l.posted])).toEqual([
+      ['aa11bb22cc33', '₩150,000', '역삼동', '2026-12-20T10:00:00.000+09:00'],
+      ['dd44ee55ff66', '₩300,000', '서초동', '2026-12-19T09:30:00.000+09:00'],
+      ['gg77hh88ii99', '₩50,000', '반포동', '2026-12-18T08:00:00.000+09:00'],
+    ])
+  })
+
+  it("Karrot in Korea (daangn.com): a listing as its page keeps it, with its place, date, seller and every photo", () => {
+    const got = extract('daangn-listing-remix.html', 'https://www.daangn.com/kr/buy-sell/%EB%AF%B8%EB%8B%88%EB%B2%A8%EB%A1%9C-%ED%99%94%EC%9D%B4%ED%8A%B8-zz11yy22xx33/', { site: 'karrot', listing: true })
+    expect(got.listing).toMatchObject({ title: '미니벨로 화이트', price: '₩90,000', location: '역삼2동', seller: '자전거왕', condition: 'Used', posted: '2026-12-21T16:47:09.976+09:00', id: 'zz11yy22xx33' })
+    expect(got.listing!.photos).toEqual(['https://img.example-karrot.net/kr/m1.webp', 'https://img.example-karrot.net/kr/m2.webp'])
+  })
+
+  it("eBay: a search page's cards as eBay draws them since late 2026 (su-item-card)", () => {
+    const got = extract('ebay-search-cards.html', 'https://www.ebay.com/sch/i.html?_nkw=road+bike', { site: 'ebay' })
+    expect(got.listings).toEqual([
+      expect.objectContaining({ title: 'Steel touring bike 58cm', price: '$420.00', condition: 'Pre-Owned', location: 'Canada', seller: 'pedalpusher 99.1% positive (512)', photos: ['https://i.ebayimg.com/images/g/aa1/s-l500.webp'], id: '226000000101' }),
+      expect.objectContaining({ title: 'Aluminium gravel bike', price: '$1,099.99', condition: 'Brand New', location: 'United States', seller: 'gravelgoods 100% positive (88)', photos: ['https://i.ebayimg.com/images/g/bb2/s-l500.webp'], id: '226000000102' }),
+    ])
   })
 
   it("eBay: a listing from its page, and where its description is", () => {
@@ -285,6 +344,37 @@ describe('the plain route', () => {
 
 describe('reading in your Chrome through Browser', () => {
   const blocked = () => fakeFetch({ 'https://www.ebay.com/': { status: 403, body: fixture('ebay-blocked.html') } })
+
+  it("a page Browser hands back still streaming in (a big eBay search) is read once it's parsed, not as a blank page", async () => {
+    const url = 'https://www.ebay.com/sch/i.html?_nkw=road+bike'
+    const chrome = fakeChrome({}, { loading: { [url]: fixture('ebay-search-cards.html') } })
+    const post = await readLink(url, ON, deps(blocked(), route(chrome)))
+    expect(post.listings!.map((l) => l.title)).toEqual(['Steel touring bike 58cm', 'Aluminium gravel bike'])
+    expect(chrome.tabs).toEqual([])
+  })
+
+  it("a bot check Chrome passes by itself (daangn's AWS WAF) reloads into the page: read again once it has", async () => {
+    const url = 'https://www.daangn.com/kr/buy-sell/?search=%EC%9E%90%EC%A0%84%EA%B1%B0'
+    const chrome = fakeChrome({ [url]: fixture('daangn-waf.html') }, { later: { [url]: fixture('daangn-search-remix.html') } })
+    const fetchImpl = fakeFetch({ 'https://www.daangn.com/': { status: 202, body: fixture('daangn-waf.html') } })
+    const post = await readLink(url, ON, deps(fetchImpl, route(chrome)))
+    expect(post.listings!.map((l) => [l.title, l.location])).toEqual([
+      ['접이식 자전거', '역삼동'],
+      ['로드 자전거', '서초동'],
+      ['아동용 자전거', '반포동'],
+    ])
+    expect(chrome.tabs).toEqual([])
+  })
+
+  it(`a page that stays blank in Chrome is read ${SETTLE_TRIES} times, then says it's empty`, async () => {
+    const url = 'https://www.ebay.com/sch/i.html?_nkw=road+bike'
+    const chrome = fakeChrome({ [url]: '<!doctype html><html><head><title></title></head><body></body></html>' })
+    await expect(readLink(url, ON, deps(blocked(), route(chrome)))).rejects.toMatchObject({ kind: 'empty' })
+    const scripts = chrome.calls.filter((c) => c.name === 'browser_eval').map((c) => c.input.script)
+    expect(scripts.filter((script) => script !== WAIT_SCRIPT)).toHaveLength(SETTLE_TRIES)
+    expect(scripts.filter((script) => script === WAIT_SCRIPT)).toHaveLength(SETTLE_TRIES - 1)
+    expect(chrome.tabs).toEqual([])
+  })
 
   it("eBay's 403: the search is read in a background tab, which is closed after, and the chat gets its own tab back", async () => {
     const url = 'https://www.ebay.com/sch/i.html?_nkw=road+bike'
