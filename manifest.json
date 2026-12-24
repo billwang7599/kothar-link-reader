@@ -5,5 +5,5 @@
   "author": "Kothar",
   "description": "Gives agents one tool to read a link: web pages, video and social posts, and Facebook Marketplace, Karrot, Kijiji and eBay listings. Pages that need a sign-in are read in your Chrome via Browser.",
   "api": 1,
-  "uses": ["chatFiles","files","network","readChats","run","settings","setup","tools"]
+  "uses": ["browser","chatFiles","files","network","readChats","run","settings","setup","tools"]
 }

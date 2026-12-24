@@ -91,6 +91,7 @@ Two switches:
 | Use | Why |
 |---|---|
 | `tools` | The `read_link` tool; and `host.callTool`, which calls Browser's own tools (`browser_tabs`, `browser_open`, `browser_eval`) for a page that needs a sign-in. |
+| `browser` | Those Browser tools act in your signed-in Chrome, so Kothar asks for this too and refuses the calls without it. |
 | `setup` | Installing yt-dlp, and building Whisper and downloading its model, when you press Install. |
 | `settings` | The two switches, and the folder, disk use, Update and Remove on its page. |
 | `run` | Running yt-dlp, Whisper and the audio converter (`afconvert` on a Mac, else `ffmpeg`), and `tar`, CMake and the compiler while installing. |
