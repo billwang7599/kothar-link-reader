@@ -12,7 +12,9 @@ export default defineConfig({
   define: { LINK_READER_PAGE_SCRIPTS: JSON.stringify(JSON.stringify(await pageScripts())) },
   resolve: {
     alias: [
-      { find: '@kothar/extension-api', replacement: resolve(kothar, 'packages/extension-api/index.ts') },
+      // Exact, so the API's own subpaths (protocol, rpc, runner), which newer cores import, map to their files.
+      { find: /^@kothar\/extension-api$/, replacement: resolve(kothar, 'packages/extension-api/index.ts') },
+      { find: /^@kothar\/extension-api\/(.*)$/, replacement: `${resolve(kothar, 'packages/extension-api')}/$1.ts` },
       ...Object.entries(coreExports).map(([name, file]) => ({
         find: `@kothar/core/${name.slice(2)}`,
         replacement: resolve(kothar, 'packages/core', file),
