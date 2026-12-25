@@ -1,8 +1,12 @@
-// Link Reader: one tool, read_link, for public web pages and YouTube, Instagram, TikTok, X and Reddit posts.
+// Link Reader: one tool, read_link, for web pages, YouTube, Instagram, TikTok, X and Reddit posts, and marketplace
+// listings (Facebook Marketplace, Karrot, Kijiji, eBay); pages that need a sign-in are read in the user's own Chrome
+// through Kothar's Browser, when it's connected and the setting is on.
 //
 // What it uses, and why (manifest.json's "uses"):
-// - tools: the read_link tool.
-// - settings: one switch, Transcribe videos without captions, and the page in Settings showing where its programs are.
+// - tools: the read_link tool; and host.callTool, which calls Browser's own tools (browser_open, browser_eval,
+//   browser_tabs) for a page that needs a sign-in, as the chat's agent would.
+// - settings: two switches, Transcribe videos without captions and Use Browser for pages that need sign-in, and the
+//   page in Settings showing where its programs are.
 // - setup: installs yt-dlp, and Whisper with its model when transcription is on, only when the user presses Install.
 // - run: runs yt-dlp, Whisper (whisper.cpp's whisper-cli) and afconvert or ffmpeg to decode a video's audio; and, during
 //   the install, tar, CMake and the computer's compiler to build whisper-cli.
@@ -18,6 +22,7 @@ import { formatPost } from './format.ts'
 import { failureText, ReadError } from './honest.ts'
 import { readLink, sizeOf, type Deps, type Post } from './reader.ts'
 import { createSetup, transcribeOn, updateYtdlp } from './setup.ts'
+import { SETTING_LABEL } from './market.ts'
 import { pathsOf } from './tools.ts'
 
 export const ID = 'link-reader'
@@ -25,7 +30,7 @@ export const TOOL = 'read_link'
 export const INLINE_PICTURES = 6
 
 export const TOOL_DESCRIPTION =
-  "Reads a public link and returns what's there: a web page's text, or a YouTube, Instagram, TikTok, X or Reddit post's caption, poster, date, counts and transcript (captions, or speech turned into text on this computer when a video has none). A picture post's pictures are saved in the space's folder and shown to you. It never signs in: when a link is blocked, needs a sign-in, is private or needs a real browser, it fails and says why. Don't guess the content then. Reading a long video can take a few minutes."
+  "Reads a link and returns what's there: a web page's text; a YouTube, Instagram, TikTok, X or Reddit post's caption, poster, date, counts and transcript (captions, or speech turned into text on this computer when a video has none); or a Facebook Marketplace, Karrot, Kijiji or eBay listing's title, price, condition, location, seller, date, description and photo links, or a search page's listings. A picture post's pictures are saved in the space's folder and shown to you. When a page needs a sign-in, blocks automated reading or needs JavaScript, it reads it in the user's own Chrome through Kothar's Browser, if that's connected; otherwise it fails and says why. Don't guess the content then. Reading a long video can take a few minutes."
 
 // Where a chat's reads are kept: its space's folder (a subagent's reads stay after it reports), else its own.
 function readsDir(host: ExtensionHost, caller: ChatSummary): string {
@@ -52,7 +57,7 @@ export function createLinkReader(deps: { fetch: Deps['fetch'] } = { fetch: (...a
     id: ID,
     name: 'Link Reader',
     description:
-      'Gives agents one tool to read a public link: web pages, and YouTube, Instagram, TikTok, X and Reddit posts, with captions, pictures and transcripts made on your computer.',
+      'Gives agents one tool to read a link: web pages, video and social posts, and Facebook Marketplace, Karrot, Kijiji and eBay listings. Pages that need a sign-in are read in your Chrome via Browser.',
     enabledByDefault: false,
     settings: [
       {
@@ -62,6 +67,15 @@ export function createLinkReader(deps: { fetch: Deps['fetch'] } = { fetch: (...a
         hint: 'Needs Whisper and its model, about 275 MB, installed with Install below. Nothing is sent anywhere to transcribe.',
         type: 'boolean',
         default: true,
+      },
+      {
+        key: 'useBrowser',
+        label: SETTING_LABEL,
+        description: 'Reads them in your own Chrome, in a background tab it closes after.',
+        hint: "Only when a plain read hits a sign-in, a bot check or a page that needs JavaScript. Link Reader sees what the page shows, never your passwords or cookies.",
+        type: 'boolean',
+        default: true,
+        requires: 'browser',
       },
     ],
     setup: createSetup(() => deps.fetch),
@@ -120,13 +134,31 @@ export function createLinkReader(deps: { fetch: Deps['fetch'] } = { fetch: (...a
         offered: () => true,
         result: 'mcp',
         async run(input, { caller, values, host }) {
-            const url = String(input.url ?? '')
+          const url = String(input.url ?? '')
           const dir = readsDir(host, caller)
           try {
             const post = await readLink(
               url,
               { transcribe: input.transcribe !== false, pictures: input.pictures !== false },
-              { run: host.run, fetch: deps.fetch, paths: pathsOf(host.storage.dir), dir, transcribeOn: transcribeOn(values), node: await nodeFor(host) },
+              {
+                run: host.run,
+                fetch: deps.fetch,
+                paths: pathsOf(host.storage.dir),
+                dir,
+                transcribeOn: transcribeOn(values),
+                node: await nodeFor(host),
+                browser: {
+                  on: values.useBrowser !== false,
+                  connected: () => {
+                    try {
+                      return host.extensionEnabled('browser')
+                    } catch {
+                      return false
+                    }
+                  },
+                  call: (name, toolInput) => host.callTool(caller.id, name, toolInput),
+                },
+              },
             )
             return toolResult(post, join(dir, post.id))
           } catch (error) {

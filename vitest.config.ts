@@ -2,11 +2,14 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { defineConfig } from 'vitest/config'
+import { pageScripts } from './scripts/page-scripts.mjs'
 
 const kothar = resolve(process.env.KOTHAR_DIR ?? 'kothar')
 const coreExports: Record<string, string> = JSON.parse(readFileSync(resolve(kothar, 'packages/core/package.json'), 'utf8')).exports
 
 export default defineConfig({
+  // The page scripts as main.mjs carries them (build.mjs), so the tests run what users' Chrome runs.
+  define: { LINK_READER_PAGE_SCRIPTS: JSON.stringify(JSON.stringify(await pageScripts())) },
   resolve: {
     alias: [
       { find: '@kothar/extension-api', replacement: resolve(kothar, 'packages/extension-api/index.ts') },

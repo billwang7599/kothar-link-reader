@@ -2,6 +2,7 @@
 // cut in the reply and kept whole in the read's folder.
 import { SITE_NAMES } from './sites.ts'
 import type { Counts, Post } from './reader.ts'
+import type { Listing } from './extract.ts'
 
 export const INLINE_TEXT_MAX = 40_000
 
@@ -21,6 +22,8 @@ export function countsText(counts: Counts): string | undefined {
 export function kindText(post: Post): string {
   const site = SITE_NAMES[post.site]
   if (post.kind === 'page') return site
+  if (post.kind === 'listing') return `${site} listing`
+  if (post.kind === 'listings') return `${site} search: ${plural(post.listings?.length ?? 0, 'listing', 'listings')}`
   if (post.kind === 'video') return `${site} video`
   if (post.items) return `${site} carousel of ${plural(post.items, 'item', 'items')}`
   if (post.kind === 'pictures') return `${site} picture post`
@@ -39,6 +42,34 @@ const SOURCE = { captions: "the uploader's captions", 'auto-captions': "the site
 const cut = (text: string, max: number, file: string) =>
   text.length <= max ? text : `${text.slice(0, max).replace(/\s+\S*$/, '')}\n[… cut at ${max.toLocaleString('en-US')} of ${text.length.toLocaleString('en-US')} characters; the whole text is in ${file}]`
 
+const dateOf = (value: string) => value.replace(/T00:00:00(?:\.000)?Z$/, '').replace(/\.\d{3}Z$/, 'Z')
+
+// One listing's details, in labelled lines; its description, cut to max.
+export function listingText(listing: Listing, max: number, file: string): string {
+  return [
+    listing.price && `Price: ${listing.price}`,
+    listing.condition && `Condition: ${listing.condition}`,
+    listing.location && `Location: ${listing.location}`,
+    listing.seller && `Seller: ${listing.seller}`,
+    listing.posted && `Posted: ${dateOf(listing.posted)}`,
+    listing.description && `Description:\n${cut(listing.description, max, file)}`,
+    listing.photos.length && `Photos (${listing.photos.length}, not downloaded):\n${listing.photos.map((p) => `- ${p}`).join('\n')}`,
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+// A search page's listings, one short block each.
+export function listingsText(listings: Listing[]): string {
+  return listings
+    .map((l, i) => {
+      const facts = [l.price, l.condition, l.location, l.seller && `seller ${l.seller}`, l.posted && `posted ${dateOf(l.posted)}`].filter(Boolean).join(' · ')
+      const description = l.description ? `\n   ${l.description.slice(0, 300)}${l.description.length > 300 ? '…' : ''}` : ''
+      return `${i + 1}. ${l.title}${facts ? ` — ${facts}` : ''}${l.url ? `\n   ${l.url}` : ''}${l.photos[0] ? `\n   Photo: ${l.photos[0]}` : ''}${description}`
+    })
+    .join('\n')
+}
+
 // The full record (whole text) and the reply (long text cut). dir: the read's folder.
 export function formatPost(post: Post, dir: string, max = INLINE_TEXT_MAX): { full: string; reply: string } {
   const head = [
@@ -52,6 +83,8 @@ export function formatPost(post: Post, dir: string, max = INLINE_TEXT_MAX): { fu
   const textFile = `${dir}/read.md`
   const sections = (limit: number) => {
     const out: string[] = []
+    if (post.listing) out.push(listingText(post.listing, limit, textFile))
+    if (post.listings) out.push(post.listings.length ? `Listings:\n${listingsText(post.listings)}` : 'No listings on the page.')
     if (post.caption) out.push(`${post.kind === 'page' ? 'Description' : 'Caption'}:\n${post.caption}`)
     if (post.text) out.push(`${post.kind === 'page' ? 'Text' : 'Post text'}:\n${cut(post.text, limit, textFile)}`)
     if (post.transcript) out.push(`Transcript (${SOURCE[post.transcript.source]}${post.transcript.language ? `, ${post.transcript.language}` : ''}):\n${cut(post.transcript.text, limit, textFile)}`)

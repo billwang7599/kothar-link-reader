@@ -2,7 +2,8 @@
 import { createHash } from 'node:crypto'
 import { ReadError } from './honest.ts'
 
-export type Site = 'youtube' | 'instagram' | 'tiktok' | 'x' | 'reddit' | 'web'
+export type Site = 'youtube' | 'instagram' | 'tiktok' | 'x' | 'reddit' | MarketSite | 'web'
+export type MarketSite = 'facebook' | 'karrot' | 'kijiji' | 'ebay'
 
 export const SITE_NAMES: Record<Site, string> = {
   youtube: 'YouTube',
@@ -10,6 +11,10 @@ export const SITE_NAMES: Record<Site, string> = {
   tiktok: 'TikTok',
   x: 'X',
   reddit: 'Reddit',
+  facebook: 'Facebook Marketplace',
+  karrot: 'Karrot',
+  kijiji: 'Kijiji',
+  ebay: 'eBay',
   web: 'Web page',
 }
 
@@ -22,7 +27,23 @@ export function siteOf(url: URL): Site {
   if (hostIs(name, 'tiktok.com')) return 'tiktok'
   if (hostIs(name, 'x.com', 'twitter.com')) return 'x'
   if (hostIs(name, 'reddit.com', 'redd.it')) return 'reddit'
+  if (hostIs(name, 'facebook.com', 'fb.com') && /^\/marketplace(?:\/|$)/.test(url.pathname)) return 'facebook'
+  if (hostIs(name, 'daangn.com', 'karrotmarket.com')) return 'karrot'
+  if (hostIs(name, 'kijiji.ca')) return 'kijiji'
+  if (/(?:^|\.)ebay\.(?:com|ca|co\.uk|com\.au|de|fr|it|es|ie|at|ch|nl|be|pl|com\.sg|com\.my|ph|com\.hk|in)$/.test(name)) return 'ebay'
   return 'web'
+}
+
+export const isMarket = (site: Site): site is MarketSite => site === 'facebook' || site === 'karrot' || site === 'kijiji' || site === 'ebay'
+
+// The id of the one listing a marketplace link is to, or undefined for a search or category page.
+export function listingIdOf(url: URL, site: MarketSite): string | undefined {
+  const path = url.pathname
+  if (site === 'facebook') return path.match(/^\/marketplace\/item\/(\d+)/)?.[1]
+  if (site === 'ebay') return path.match(/^\/itm\/(?:[^/]+\/)?(\d{6,})/)?.[1]
+  if (site === 'kijiji') return path.match(/^\/v-[^?#]*\/(\d{6,})\/?$/)?.[1]
+  // Karrot: /articles/123 (daangn's older links), or /<country>/buy-sell/<slug-id>/ (a category is a word, an id has digits)
+  return path.match(/\/articles\/(\d+)/)?.[1] ?? path.match(/^\/[a-z]{2}\/buy-sell\/(?:[^/]*-)?([a-z0-9]*\d[a-z0-9]*)\/?$/)?.[1]
 }
 
 // Private, loopback and link-local addresses: Link Reader reads the public web only.
@@ -62,6 +83,7 @@ export function readIdOf(url: URL, site: Site): string {
   else if (site === 'tiktok') id = path.match(/\/(?:video|photo)\/(\d+)/)?.[1]
   else if (site === 'x') id = path.match(/\/status(?:es)?\/(\d+)/)?.[1]
   else if (site === 'reddit') id = path.match(/\/comments\/([a-z0-9]+)/i)?.[1] ?? (url.hostname.endsWith('redd.it') ? path.slice(1) : undefined)
+  else if (isMarket(site)) id = listingIdOf(url, site)
   const own = id && safe(id)
   if (own) return `${site}-${own}`
   const hash = createHash('sha256').update(url.href).digest('hex').slice(0, 12)

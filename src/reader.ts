@@ -7,7 +7,10 @@ import { join } from 'node:path'
 import type { ExtensionRun } from '@kothar/extension-api'
 import { captionText, pickTrack, type Tracks } from './captions.ts'
 import { pageProblem, ReadError, ytdlpProblem } from './honest.ts'
-import { instagramCode, parseLink, readIdOf, siteOf, type Site } from './sites.ts'
+import { instagramCode, isMarket, parseLink, readIdOf, siteOf, type Site } from './sites.ts'
+import type { BrowserRoute } from './browser.ts'
+import type { Listing } from './extract.ts'
+import { BROWSER_HELPS, readMarketplace, readViaBrowser } from './market.ts'
 import { findProgram } from './setup.ts'
 import { whisperArgs, whisperReady, type Paths } from './tools.ts'
 import { fetchPage, readHtml, readWebPage, textOf, USER_AGENT } from './web.ts'
@@ -23,7 +26,7 @@ export type Post = {
   site: Site
   url: string
   id: string // the read's id, the folder it's kept in
-  kind: 'video' | 'pictures' | 'post' | 'page'
+  kind: 'video' | 'pictures' | 'post' | 'page' | 'listing' | 'listings'
   title?: string
   caption?: string
   author?: string
@@ -35,6 +38,8 @@ export type Post = {
   text?: string // a page's or a post's text
   comments?: { author?: string; text: string; score?: number }[]
   transcript?: Transcript
+  listing?: Listing // a marketplace listing's details
+  listings?: Listing[] // a marketplace search page's listings
   pictures: string[] // absolute paths, in the read's folder
   notes: string[] // what's missing and why, in plain words
 }
@@ -50,6 +55,7 @@ export type Deps = {
   node?: string // a Node binary yt-dlp may use for YouTube's player code
   os?: NodeJS.Platform // which way audio is decoded: macOS's own afconvert, else ffmpeg
   now?: () => Date
+  browser?: BrowserRoute // reading in the user's Chrome when a plain read can't; none in a test that doesn't give one
 }
 
 export const MAX_PICTURES = 20
@@ -457,15 +463,21 @@ export async function readLink(input: string, options: ReadOptions, deps: Deps):
   clearDir(readDir)
   mkdirSync(readDir, { recursive: true })
   try {
-    const post =
-      site === 'web'
+    try {
+      return site === 'web'
         ? await readPage(deps, url, id)
-        : site === 'reddit'
-          ? await readReddit(deps, options, url, id, readDir)
-          : site === 'x'
-            ? await readX(deps, options, url, id, readDir)
-            : await readWithYtdlp(deps, options, url, site, id, readDir)
-    return post
+        : isMarket(site)
+          ? await readMarketplace(deps.fetch, url, site, id)
+          : site === 'reddit'
+            ? await readReddit(deps, options, url, id, readDir)
+            : site === 'x'
+              ? await readX(deps, options, url, id, readDir)
+              : await readWithYtdlp(deps, options, url, site, id, readDir)
+    } catch (error) {
+      // Signed in, or past a bot check, in the user's own Chrome, when they let it.
+      if (error instanceof ReadError && BROWSER_HELPS.has(error.kind)) return await readViaBrowser(deps.browser, url, site, id, error)
+      throw error
+    }
   } catch (error) {
     // A failed read keeps nothing.
     rmSync(readDir, { recursive: true, force: true })

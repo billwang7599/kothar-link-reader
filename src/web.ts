@@ -2,7 +2,7 @@
 // Readability, the reader view's engine). No service sits in between.
 import { Readability } from '@mozilla/readability'
 import { parseHTML } from 'linkedom'
-import { pageProblem, ReadError } from './honest.ts'
+import { challengeOf, pageProblem, ReadError } from './honest.ts'
 
 export const USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15 KotharLinkReader/1.0'
@@ -23,13 +23,18 @@ export type Page = {
 
 type Fetch = typeof fetch
 
-export async function fetchPage(fetchImpl: Fetch, url: string, accept = 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5'): Promise<{ status: number; finalUrl: string; contentType: string; body: string }> {
+export async function fetchPage(
+  fetchImpl: Fetch,
+  url: string,
+  accept = 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5',
+  extraHeaders: Record<string, string> = {},
+): Promise<{ status: number; finalUrl: string; contentType: string; body: string }> {
   let response: Response
   try {
     response = await fetchImpl(url, {
       redirect: 'follow',
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-      headers: { 'user-agent': USER_AGENT, accept, 'accept-language': 'en-US,en;q=0.9' },
+      headers: { 'user-agent': USER_AGENT, accept, 'accept-language': 'en-US,en;q=0.9', ...extraHeaders },
     })
   } catch (error) {
     const cause = (error as { cause?: { code?: string } }).cause?.code
@@ -166,6 +171,8 @@ export async function readWebPage(fetchImpl: Fetch, url: string): Promise<Page> 
     if (problem) throw problem
     return { url: finalUrl, text: body.trim(), contentType }
   }
+  const challenge = challengeOf(body)
+  if (challenge) throw challenge
   const page = readHtml(body, finalUrl)
   const problem = pageProblem({ status, finalUrl, title: page.title, text: page.text })
   if (problem?.kind === 'empty' && needsBrowser(body, page.text))
