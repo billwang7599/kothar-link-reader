@@ -149,7 +149,7 @@ export function extractPage(doc: Document, href: string, opts: ExtractOptions): 
     if (!el) return undefined
     const srcset = el.getAttribute('srcset') ?? el.getAttribute('data-srcset')
     const largest = srcset ? srcset.split(',').map((s) => s.trim().split(/\s+/)[0]).pop() : undefined
-    return absolute(el.getAttribute('data-zoom-src') ?? el.getAttribute('data-src') ?? largest ?? el.getAttribute('src'))
+    return absolute(el.getAttribute('data-zoom-src') ?? el.getAttribute('data-src') ?? el.getAttribute('data-defer-load') ?? largest ?? el.getAttribute('src'))
   }
   const meta = (...names: string[]) => {
     for (const name of names) {
@@ -244,14 +244,15 @@ export function extractPage(doc: Document, href: string, opts: ExtractOptions): 
   const fromKarrot = opts.site !== 'karrot' ? undefined : (node: Record<string, any>): Listing | undefined => {
     if (typeof node.title !== 'string' || !('price' in node) || !(node.nodeId || node.priceDescription !== undefined || node.thumbnail || Array.isArray(node.images))) return undefined
     if (node.listingType !== undefined && node.listingType !== 'sell') return undefined
-    const nodeId = clean(node.nodeId)
+    // Karrot in Korea (daangn.com) has no nodeId: its id is the listing's path, whose end is the id its links carry.
+    const nodeId = clean(node.nodeId) ?? idOf(typeof node.id === 'string' ? node.id : undefined)
     const region = node.region?.name ?? node.displayLocationName ?? node.regionName
     const base = pageUrl && /karrotmarket\.com|daangn\.com/.test(pageUrl.hostname) ? `${pageUrl.origin}/${pageUrl.pathname.split('/')[1] || 'kr'}/buy-sell/` : undefined
     return {
       title: clean(node.title),
       price: clean(node.priceDescription) ?? money(node.price, undefined),
       location: clean(region),
-      seller: clean(node.user?.nickname ?? node.user?.name),
+      seller: clean(node.user?.nickname ?? node.user?.name ?? node.seller?.nickname ?? node.seller?.name),
       condition: undefined,
       description: clean(node.content),
       photos: list(node.images)
@@ -259,7 +260,7 @@ export function extractPage(doc: Document, href: string, opts: ExtractOptions): 
         .concat([absolute(node.thumbnail)])
         .filter((u): u is string => !!u),
       posted: iso(node.createdAt ?? node.publishedAt),
-      url: absolute(node.href ?? node.url) ?? (base && nodeId ? `${base}${nodeId}/` : undefined),
+      url: absolute(node.href ?? node.url ?? (typeof node.id === 'string' && node.id.startsWith('/') ? node.id : undefined)) ?? (base && nodeId ? `${base}${nodeId}/` : undefined),
       id: nodeId ?? clean(node.id),
     }
   }
@@ -326,17 +327,17 @@ export function extractPage(doc: Document, href: string, opts: ExtractOptions): 
   // What the page shows, for sites whose data isn't in the page as JSON (eBay), or a browser page that dropped it.
   const dom: Listing[] = []
   if (opts.site === 'ebay') {
-    for (const card of Array.from(doc.querySelectorAll('li.s-item, li.s-card, div.s-item, div.s-card'))) {
+    for (const card of Array.from(doc.querySelectorAll('li.s-item, li.s-card, div.s-item, div.s-card, li.su-item-card'))) {
       const link = card.querySelector('a[href*="/itm/"]')
-      const title = pick(card, '.s-item__title', '.s-card__title', '[role="heading"]')?.replace(/^New Listing\s*/i, '').replace(/\s*Opens in a new window or tab$/i, '')
+      const title = pick(card, '.s-item__title', '.s-card__title', '.su-item-card__title', '[role="heading"]')?.replace(/^New Listing\s*/i, '').replace(/\s*Opens in a new window or tab$/i, '')
       if (!link || !title || /^Shop on eBay$/i.test(title)) continue
       const lines = linesOf(card)
       dom.push({
         title,
-        price: pick(card, '.s-item__price', '.s-card__price'),
+        price: pick(card, '.s-item__price', '.s-card__price', '.su-item-card__price'),
         location: pick(card, '.s-item__location', '.s-item__itemLocation')?.replace(/^from\s+/i, '') ?? lines.find((l) => /^Located in /i.test(l))?.replace(/^Located in /i, '') ?? lines.find((l) => /^from [A-Z]/.test(l))?.slice(5),
-        seller: pick(card, '.s-item__seller-info-text', '.s-card__seller-info', '.su-card-container__attributes__secondary .s-card__attribute-row:last-child'),
-        condition: pick(card, '.s-item__subtitle .SECONDARY_INFO', '.s-card__subtitle'),
+        seller: pick(card, '.s-item__seller-info-text', '.s-card__seller-info', '.su-card-container__attributes__secondary .s-card__attribute-row:last-child', '.su-card-container__attributes__secondary .su-program-badge'),
+        condition: pick(card, '.s-item__subtitle .SECONDARY_INFO', '.s-card__subtitle', '.su-item-card__subtitle'),
         photos: [imageOf(card.querySelector('img'))].filter((u): u is string => !!u),
         url: absolute(link.getAttribute('href')),
       })

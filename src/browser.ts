@@ -6,11 +6,12 @@
 // - browser_eval, which runs extractPage (extract.ts) in the page and hands back its result in parts, since one
 //   browser_eval result is cut at 8,000 characters. Fewer parts are fewer steps: the page's text stays out when a
 //   marketplace page's listings were found (nothing uses it then), and a result too big for one part comes back
-//   gzipped (CompressionStream, in the page) and in base64, which JSON needn't escape;
+//   gzipped (CompressionStream, in the page) and in base64, which JSON needn't escape. It waits for a page still
+//   loading, and reads again, after a short wait in the page, one that came up blank or reloaded under it (a bot check);
 // - browser_tabs close for each tab the read opened, and browser_tabs switch to give the chat back the tab it had.
 // Link Reader never sees a password or a cookie: it reads what the page shows the user.
 import { extractPage, type ExtractOptions, type Extracted } from './extract.ts'
-import { ReadError } from './honest.ts'
+import { pageProblem, ReadError } from './honest.ts'
 
 // One call to one of Browser's tools for the chat that asked for the read.
 export type CallTool = (name: string, input: Record<string, unknown>) => Promise<unknown>
@@ -28,6 +29,14 @@ export const EVAL_RESULT_CHARS = 8_000
 export const PART_CHARS = 7_900
 // The most a page's result may be, in characters of JSON (before it's gzipped).
 export const MAX_RESULT_CHARS = 400_000
+// Browser hands back a page that's still streaming in after a few seconds (a big eBay search), so the script first waits
+// for the document to be parsed, this long at most. And a bot check that Chrome passes by itself (daangn.com's AWS WAF,
+// Cloudflare's) reloads into the real page a moment after it opens: a read that found nothing at all or only the check,
+// or that the reload cut short, is tried again after a SETTLE_MS wait in the page, SETTLE_TRIES times in all.
+export const PARSED_WAIT_MS = 15_000
+export const SETTLE_TRIES = 5
+export const SETTLE_MS = 1_000
+export const WAIT_SCRIPT = `new Promise(r=>setTimeout(r,${SETTLE_MS}))`
 
 // The extractor as the page script carries it: built per site and minified (scripts/page-scripts.mjs, given by
 // build.mjs and vitest.config.ts), else extractPage's own source.
@@ -68,6 +77,7 @@ const GZIP =
   `return btoa(s)}catch{}}`
 export function firstScript(options: ExtractOptions, withText = true): string {
   return [
+    `if(document.readyState==='loading')await new Promise(r=>{const t=setTimeout(r,${PARSED_WAIT_MS});document.addEventListener('DOMContentLoaded',()=>{clearTimeout(t);r()},{once:true})})`,
     `const x=(${extractorFor(options.site)})(document,location.href,${JSON.stringify(options)})`,
     withText ? '' : `if(x.listing||x.listings.length)x.text=''`,
     `const r=JSON.stringify(x)`,
@@ -121,6 +131,26 @@ async function pull(call: CallTool, options: ExtractOptions, withText: boolean):
   return JSON.parse(json) as Extracted
 }
 
+// Nothing on the page yet (no listing, no text, no sign-in), or only a bot check, which Chrome may pass by itself.
+const unsettled = (got: Extracted) =>
+  !got.listing && !got.listings.length && !got.login && (!got.text.trim() || pageProblem({ status: 200, finalUrl: got.url, title: got.title, text: got.text })?.kind === 'blocked')
+// Browser's answer when the page navigated (a bot check reloading it) while a script ran in it.
+const navigated = (error: unknown) => !(error instanceof ReadError) && /navigated or closed|context was destroyed|Cannot find context/i.test(error instanceof Error ? error.message : String(error))
+
+// pull, again after a wait while the page is blank, a bot check, or reloads under it (SETTLE_TRIES).
+async function settled(call: CallTool, options: ExtractOptions, withText: boolean): Promise<Extracted> {
+  for (let tries = 1; ; tries++) {
+    let got: Extracted | undefined
+    try {
+      got = await pull(call, options, withText)
+    } catch (error) {
+      if (tries >= SETTLE_TRIES || !navigated(error)) throw error
+    }
+    if (got && (tries >= SETTLE_TRIES || !unsettled(got))) return got
+    await call('browser_eval', { script: WAIT_SCRIPT }).catch(() => {})
+  }
+}
+
 export const NOT_CONNECTED = `Link Reader can read pages like this in your own Chrome, where you're signed in, but Kothar's Browser isn't connected: connect it in ${BROWSER_SETTINGS_PATH}`
 
 // Reads url in a background tab of the user's Chrome and closes it after, whatever happened.
@@ -138,7 +168,7 @@ export async function readInBrowser(route: BrowserRoute, url: string, options: E
   try {
     const opened = textOf(await route.call('browser_open', { url, newTab: true }))
     if (/^A dialog|dialog is open/i.test(opened)) throw new ReadError('browser', 'the page opened a dialog in Chrome instead of loading')
-    return await pull(route.call, options, withText)
+    return await settled(route.call, options, withText)
   } catch (error) {
     throw error instanceof ReadError ? error : browserError(error)
   } finally {
