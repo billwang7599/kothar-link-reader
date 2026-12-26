@@ -3,6 +3,7 @@
 import { Readability } from '@mozilla/readability'
 import { parseHTML } from 'linkedom'
 import { challengeOf, pageProblem, ReadError } from './honest.ts'
+import { megabytes } from './plain.ts'
 import type { Fetch } from './public-fetch.ts'
 
 export const USER_AGENT =
@@ -43,9 +44,9 @@ export async function fetchPage(
   }
   const contentType = (response.headers.get('content-type') ?? '').toLowerCase()
   const length = Number(response.headers.get('content-length')) || 0
-  if (length > MAX_PAGE_BYTES) throw new ReadError('unsupported', `the page is ${Math.round(length / 1e6)} MB, too big to read`)
+  if (length > MAX_PAGE_BYTES) throw new ReadError('unsupported', `the page is ${megabytes(length)}, too big to read`)
   const buffer = Buffer.from(await response.arrayBuffer())
-  if (buffer.length > MAX_PAGE_BYTES) throw new ReadError('unsupported', `the page is over ${MAX_PAGE_BYTES / 1e6} MB, too big to read`)
+  if (buffer.length > MAX_PAGE_BYTES) throw new ReadError('unsupported', `the page is over ${megabytes(MAX_PAGE_BYTES)}, too big to read`)
   return { status: response.status, finalUrl: response.url || url, contentType, body: buffer.toString('utf8') }
 }
 

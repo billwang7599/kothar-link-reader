@@ -1,6 +1,7 @@
 // Honest failures. A block page, a "please update your browser" page, a sign-in wall or an empty page is a failure with
 // a reason, never a result: an agent handed a block page as the post will describe the block page as the post.
 
+import { minuteOf } from './plain.ts'
 import type { SavedRead } from './store.ts'
 
 export type FailureKind =
@@ -145,9 +146,6 @@ export function challengeOf(html: string): ReadError | undefined {
   const hit = CHALLENGES.find(([pattern]) => pattern.test(html))
   return hit && new ReadError('blocked', `the site answered with ${hit[1]} instead of the page`)
 }
-
-// 2026-12-20 14:03 UTC
-const minuteOf = (iso: string) => `${new Date(iso).toISOString().slice(0, 16).replace('T', ' ')} UTC`
 
 export function failureText(url: string, error: ReadError): string {
   const next = NEXT_STEP[error.kind]

@@ -10,6 +10,7 @@ import { NOT_CONNECTED, readInBrowser, type BrowserRoute } from './browser.ts'
 import { extractPage, type Extracted, type Listing } from './extract.ts'
 import { challengeOf, pageProblem, ReadError, type FailureKind } from './honest.ts'
 import type { Fetch } from './public-fetch.ts'
+import { digits } from './plain.ts'
 import type { Post } from './reader.ts'
 import { isMarket, listingIdOf, SITE_NAMES, type MarketSite, type Site } from './sites.ts'
 import { fetchPage, readHtml, textOf } from './web.ts'
@@ -115,7 +116,7 @@ export async function readViaBrowser(route: BrowserRoute | undefined, url: URL, 
   if (problem) throw new ReadError(problem.kind, `${why}, and in your Chrome too: ${problem.message}`)
   const notes = [note]
   if (market) notes.push(`Couldn't find ${isListing ? "the listing's details" : 'listings'} on the page, so this is its text.`)
-  if (got.text.length >= BROWSER_TEXT_MAX) notes.push(`The page's text was cut at ${BROWSER_TEXT_MAX.toLocaleString('en-US')} characters.`)
+  if (got.text.length >= BROWSER_TEXT_MAX) notes.push(`The page's text was cut at ${digits(BROWSER_TEXT_MAX)} characters.`)
   if (got.url !== url.href) notes.push(`Ended up at ${got.url}`)
   return { site, url: url.href, id, kind: 'page', title: got.title, caption: got.description, counts: {}, text: got.text, pictures: [], notes }
 }

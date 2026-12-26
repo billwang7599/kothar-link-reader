@@ -20,6 +20,7 @@ import { join } from 'node:path'
 import type { ChatSummary, Extension, ExtensionHost, McpToolResult } from '@kothar/extension-api'
 import { formatPost } from './format.ts'
 import { failureText, ReadError } from './honest.ts'
+import { megabytes } from './plain.ts'
 import { isPublicSite, publicFetch, type Fetch } from './public-fetch.ts'
 import { readLink, sizeOf, type Post } from './reader.ts'
 import { createSetup, transcribeOn, updateYtdlp } from './setup.ts'
@@ -88,7 +89,7 @@ export function createLinkReader(deps: { fetch: Fetch } = { fetch: publicFetch }
           type: 'stack',
           children: [
             { type: 'text', text: paths.root, mono: true, copy: true, reveal: true },
-            { type: 'text', text: used ? `Its programs take ${Math.round(used / 1e6)} MB. Reads are kept in each space's own folder.` : "Nothing installed yet. Reads are kept in each space's own folder.", tone: 'muted' },
+            { type: 'text', text: used ? `Its programs take ${megabytes(used)}. Reads are kept in each space's own folder.` : "Nothing installed yet. Reads are kept in each space's own folder.", tone: 'muted' },
             {
               type: 'row',
               children: [

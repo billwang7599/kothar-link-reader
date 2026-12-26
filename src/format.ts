@@ -1,12 +1,11 @@
 // What the agent reads back: the post's details in labelled lines, then its text, transcript and pictures. Long text is
 // cut in the reply and kept whole in the read's folder.
+import { dateOf, digits, plural } from './plain.ts'
 import { SITE_NAMES } from './sites.ts'
 import type { Counts, Post } from './reader.ts'
 import type { Listing } from './extract.ts'
 
 export const INLINE_TEXT_MAX = 40_000
-
-const plural = (n: number, one: string, many: string) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`
 
 export function countsText(counts: Counts): string | undefined {
   const parts = [
@@ -40,9 +39,7 @@ const duration = (s: number) => {
 const SOURCE = { captions: "the uploader's captions", 'auto-captions': "the site's automatic captions", whisper: 'Whisper, transcribed on this computer' }
 
 const cut = (text: string, max: number, file: string) =>
-  text.length <= max ? text : `${text.slice(0, max).replace(/\s+\S*$/, '')}\n[… cut at ${max.toLocaleString('en-US')} of ${text.length.toLocaleString('en-US')} characters; the whole text is in ${file}]`
-
-const dateOf = (value: string) => value.replace(/T00:00:00(?:\.000)?Z$/, '').replace(/\.\d{3}Z$/, 'Z')
+  text.length <= max ? text : `${text.slice(0, max).replace(/\s+\S*$/, '')}\n[… cut at ${digits(max)} of ${digits(text.length)} characters; the whole text is in ${file}]`
 
 // One listing's details, in labelled lines; its description, cut to max.
 export function listingText(listing: Listing, max: number, file: string): string {
@@ -76,7 +73,7 @@ export function formatPost(post: Post, dir: string, max = INLINE_TEXT_MAX): { fu
     `Read ${post.url} (${kindText(post)})`,
     post.title && `Title: ${post.title}`,
     (post.author || post.handle) && `Posted by: ${[post.author, post.handle && `(${post.handle.startsWith('r/') || post.handle.startsWith('@') ? post.handle : `@${post.handle}`})`].filter(Boolean).join(' ')}`,
-    post.date && `Date: ${post.date.replace(/T00:00:00\.000Z$/, '').replace(/\.\d{3}Z$/, 'Z')}`,
+    post.date && `Date: ${dateOf(post.date)}`,
     countsText(post.counts) && `Counts: ${countsText(post.counts)}`,
     post.durationSeconds && `Length: ${duration(post.durationSeconds)}`,
   ].filter(Boolean) as string[]

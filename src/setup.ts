@@ -5,6 +5,7 @@ import { availableParallelism } from 'node:os'
 import { chmodSync, copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { ExtensionRun, ExtensionSetup, ExtensionValues } from '@kothar/extension-api'
+import { megabytes } from './plain.ts'
 import type { Fetch } from './public-fetch.ts'
 import {
   legacyWhisper,
@@ -35,8 +36,6 @@ export function setupDescription(values: ExtensionValues): string {
     : `${base} Web pages need nothing installed.`
 }
 
-const mb = (bytes: number) => `${Math.max(1, Math.round(bytes / 1e6))} MB`
-
 // Downloads url to file, with its size in the progress text. Between chunks it makes a no-op run, which rejects once the
 // user has pressed Cancel, so a cancelled install stops mid-download too.
 export async function download(
@@ -66,7 +65,7 @@ export async function download(
         checked = bytes
         await cancelPoint(run)
         const share = total ? bytes / total : 0
-        report({ text: `Downloading ${label}: ${mb(bytes)}${total ? ` of ${mb(total)}` : ''}`, progress: span[0] + (span[1] - span[0]) * share })
+        report({ text: `Downloading ${label}: ${megabytes(bytes)}${total ? ` of ${megabytes(total)}` : ''}`, progress: span[0] + (span[1] - span[0]) * share })
       }
     }
     await new Promise<void>((resolve, reject) => out.end((error?: Error | null) => (error ? reject(error) : resolve())))
@@ -77,7 +76,7 @@ export async function download(
   }
   if (total && bytes !== total) {
     rmSync(part, { force: true })
-    throw new Error(`The ${label} download stopped early (${mb(bytes)} of ${mb(total)})`)
+    throw new Error(`The ${label} download stopped early (${megabytes(bytes)} of ${megabytes(total)})`)
   }
   renameSync(part, file)
   report({ progress: span[1] })
