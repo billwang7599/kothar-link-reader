@@ -40,6 +40,9 @@ export const FAILURE_TITLES: Record<FailureKind, string> = {
   failed: 'Failed',
 }
 
+// Link Reader's own page, where Install is: a row of its own under Installed in Kothar's Settings.
+export const SETTINGS_PATH = 'Settings → Link Reader'
+
 // What the agent should do next, after the reason.
 export const NEXT_STEP: Partial<Record<FailureKind, string>> = {
   blocked: "Don't guess what the page says. Tell the user the site blocked automated reading, as the reason above says.",
@@ -49,7 +52,7 @@ export const NEXT_STEP: Partial<Record<FailureKind, string>> = {
   'rate-limited': 'Wait before trying this site again; retrying now makes the block last longer.',
   empty: "Don't guess what the page says.",
   'needs-browser': "Don't guess what it says. Tell the user what the reason above says, or open the link with your own browser tools if you have them.",
-  setup: "Ask the user to open Settings → Extensions → Link Reader's Options… and press Install.",
+  setup: `Ask the user to open ${SETTINGS_PATH} and press Install.`,
 }
 
 // Sign-in and challenge pages, by where a redirect ended up.

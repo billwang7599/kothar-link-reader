@@ -6,7 +6,7 @@ import { availableParallelism } from 'node:os'
 import { basename, join } from 'node:path'
 import type { ExtensionRun } from '@kothar/extension-api'
 import { captionText, pickTrack, type Tracks } from './captions.ts'
-import { pageProblem, ReadError, ytdlpProblem } from './honest.ts'
+import { pageProblem, ReadError, SETTINGS_PATH, ytdlpProblem } from './honest.ts'
 import { instagramCode, isMarket, parseLink, readIdOf, siteOf, type Site } from './sites.ts'
 import type { BrowserRoute } from './browser.ts'
 import type { Listing } from './extract.ts'
@@ -267,7 +267,7 @@ async function transcriptFor(deps: Deps, options: ReadOptions, info: Info, post:
   if (!options.transcribe) return void post.notes.push('No captions, and transcription was turned off for this read.')
   if (!hasAudio(info) && !item) return void post.notes.push('No captions, and the video has no sound to transcribe.')
   if (!deps.transcribeOn) return void post.notes.push("No captions. Transcription is off in Link Reader's settings (Transcribe videos without captions), so there's no transcript.")
-  if (!whisperReady(deps.paths)) return void post.notes.push("No captions, and Whisper isn't installed yet (Link Reader's Options… → Install), so there's no transcript.")
+  if (!whisperReady(deps.paths)) return void post.notes.push(`No captions, and Whisper isn't installed yet (${SETTINGS_PATH} → Install), so there's no transcript.`)
   if ((post.durationSeconds ?? 0) > MAX_TRANSCRIBE_SECONDS) return void post.notes.push(`No captions, and at ${Math.round(post.durationSeconds! / 60)} minutes the video is too long to transcribe here.`)
   try {
     const transcript = await transcribe(deps, url, post.site, readDir, item)

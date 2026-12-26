@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ExtensionRun } from '@kothar/extension-api'
-import { ReadError } from './honest.ts'
+import { failureText, ReadError } from './honest.ts'
 import { createLinkReader, toolResult, TOOL } from './index.ts'
 import { bestThumbnail, embedPictures, readLink, sizeOf, ytdlpArgs, type Deps } from './reader.ts'
 import { pathsOf } from './tools.ts'
@@ -157,6 +157,13 @@ describe('YouTube', () => {
   it('without yt-dlp installed, says setup is needed', async () => {
     const base = setup({ ytdlp: false })
     await expect(readLink('https://youtu.be/jNQXAC9IVRw', ON, deps(base, fakeRun(() => {}), fakeFetch({})))).rejects.toMatchObject({ kind: 'setup' })
+  })
+
+  it("points to Install where Kothar has it, on Link Reader's own page in Settings", async () => {
+    expect(failureText('https://youtu.be/x', new ReadError('setup', "yt-dlp isn't installed yet"))).toMatch(/Ask the user to open Settings → Link Reader and press Install\.$/)
+    const run = fakeRun((_c, args) => (args.includes('-J') ? { stdout: JSON.stringify(REEL_INFO) } : { code: 1 }))
+    const post = await readLink('https://www.instagram.com/reel/Dg_YEJhhDl-/', ON, deps(setup(), run, fakeFetch({})))
+    expect(post.notes.join(' ')).toContain("Whisper isn't installed yet (Settings → Link Reader → Install)")
   })
 })
 

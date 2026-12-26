@@ -50,9 +50,8 @@ most reliable route, but it needs a developer key. Link Reader doesn't use it.
 
 ## What it needs
 
-- **A Kothar newer than 0.5.0.** Link Reader keeps its reads with each chat (the `chatFiles` use) and its setup finds
-  its own folder, and both arrive in a Kothar release after 0.5.0. Kothar 0.5.0 refuses to start it. It isn't in the
-  Marketplace yet for the same reason.
+- **Kothar 0.6.0 or later.** Install it from Kothar's Marketplace (**⌘⇧X**) and turn it on. Web pages work right away; for
+  videos and posts, press **Install** in **Settings → Link Reader**. Older versions of Kothar refuse to start it.
 - **To transcribe videos without captions:** a C++ compiler, to build whisper.cpp. On a Mac that's Apple's Command
   Line Tools (`xcode-select --install`). Transcription doesn't work on Windows yet, and Link Reader has so far only been tried on a Mac.
 
