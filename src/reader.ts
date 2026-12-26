@@ -98,7 +98,7 @@ export function ytdlpArgs(deps: Pick<Deps, 'paths' | 'node'>, site: Site, extra:
 type Info = Record<string, unknown>
 
 export async function ytdlpInfo(deps: Deps, site: Site, url: string): Promise<Info> {
-  if (!existsSync(deps.paths.ytdlp)) throw new ReadError('setup', "yt-dlp isn't installed yet, so videos and posts can't be read (web pages can)")
+  if (!existsSync(deps.paths.ytdlp)) throw new ReadError('setup', `yt-dlp isn't installed yet (${SETTINGS_PATH} → Install), so videos and posts can't be read (web pages can)`)
   const { code, stdout, stderr } = await deps.run(deps.paths.ytdlp, ytdlpArgs(deps, site, ['-J', '--ignore-no-formats-error', url]), { timeoutMs: YTDLP_TIMEOUT_MS })
   if (code !== 0 || !stdout.trim().startsWith('{')) throw ytdlpProblem(stderr, code)
   try {
@@ -312,8 +312,14 @@ async function picturesOf(deps: Deps, info: Info, post: Post, url: URL, readDir:
     }
   }
   if (!addresses.length) return void post.notes.push("Couldn't find the post's pictures.")
-  if (addresses.length > MAX_PICTURES) post.notes.push(`The post has ${addresses.length} pictures; only the first ${MAX_PICTURES} were saved.`)
-  let failed = 0
+  await savePictures(deps, addresses, post, readDir)
+}
+
+// Saves a post's pictures, and notes the ones that are missing. unlisted: pictures the site says the post has without
+// saying where they are.
+async function savePictures(deps: Deps, addresses: string[], post: Post, readDir: string, unlisted = 0) {
+  if (addresses.length > MAX_PICTURES) post.notes.push(`The post has ${addresses.length + unlisted} pictures; only the first ${MAX_PICTURES} were saved.`)
+  let failed = unlisted
   for (const [i, address] of addresses.slice(0, MAX_PICTURES).entries()) {
     try {
       const file = await savePicture(deps, address, readDir, i + 1)
@@ -323,7 +329,7 @@ async function picturesOf(deps: Deps, info: Info, post: Post, url: URL, readDir:
       failed++
     }
   }
-  if (failed) post.notes.push(`${failed} of the pictures couldn't be downloaded.`)
+  if (failed) post.notes.push(failed === 1 ? "1 picture couldn't be downloaded." : `${failed} pictures couldn't be downloaded.`)
 }
 
 async function readWithYtdlp(deps: Deps, options: ReadOptions, url: URL, site: Site, id: string, readDir: string): Promise<Post> {
@@ -389,16 +395,12 @@ async function readReddit(deps: Deps, options: ReadOptions, url: URL, id: string
   if (link && !link.includes('reddit.com') && !p.is_video && !/\.(?:jpe?g|png|gif|webp)$/i.test(link)) post.notes.push(`The post links to ${link}`)
   if (options.pictures) {
     const meta = (p.media_metadata ?? {}) as Record<string, { s?: { u?: string } }>
-    const gallery = ((p.gallery_data as { items?: { media_id: string }[] } | undefined)?.items ?? []).map((i) => meta[i.media_id]?.s?.u).filter((u): u is string => !!u)
+    const items = (p.gallery_data as { items?: { media_id: string }[] } | undefined)?.items ?? []
+    const gallery = items.map((i) => meta[i.media_id]?.s?.u).filter((u): u is string => !!u)
     const single = link && /\.(?:jpe?g|png|gif|webp)$/i.test(link) ? [link] : []
-    for (const [i, address] of [...gallery, ...single].slice(0, MAX_PICTURES).entries()) {
-      try {
-        const file = await savePicture(deps, address, readDir, i + 1)
-        if (file) post.pictures.push(file)
-      } catch {}
-    }
+    await savePictures(deps, [...gallery, ...single], post, readDir, items.length - gallery.length)
   }
-  if (p.is_video && options.transcribe && existsSync(deps.paths.ytdlp)) {
+  if (p.is_video && options.transcribe) {
     try {
       const { info, address } = await findPost(deps, 'reddit', url.href)
       post.durationSeconds = num(info.duration)

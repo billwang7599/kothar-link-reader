@@ -456,6 +456,29 @@ describe('Reddit and X', () => {
     expect(post).toMatchObject({ title: 'Why is my build slow?', author: 'u/ferris', handle: 'r/rust', counts: { score: 42, comments: 3 }, comments: [{ author: 'crab', text: 'Try sccache.' }] })
   })
 
+  const redditPost = (data: object) => ({ type: 'application/json', body: JSON.stringify([{ data: { children: [{ kind: 't3', data: { title: 'A gull', author: 'ferris', ...data } }] } }]) })
+  const GULLS = 'https://www.reddit.com/r/birds/comments/1abcd3/gull/'
+
+  it("says which of a Reddit post's pictures are missing", async () => {
+    const gallery = redditPost({
+      gallery_data: { items: [{ media_id: 'a' }, { media_id: 'b' }, { media_id: 'c' }] },
+      media_metadata: { a: { s: { u: 'https://preview.redd.it/a.jpg' } }, b: { s: { u: 'https://preview.redd.it/b.jpg' } }, c: { status: 'failed' } },
+    })
+    const some = await readLink(GULLS, ON, deps(setup(), fakeRun(() => {}), fakeFetch({ 'https://www.reddit.com/': gallery, 'https://preview.redd.it/a.jpg': { type: 'image/jpeg', body: JPEG } })))
+    expect(some.pictures).toHaveLength(1)
+    expect(some.notes).toEqual(["2 pictures couldn't be downloaded."])
+
+    const single = redditPost({ url_overridden_by_dest: 'https://i.redd.it/gull.png' })
+    const none = await readLink(GULLS, ON, deps(setup(), fakeRun(() => {}), fakeFetch({ 'https://www.reddit.com/': single, 'https://i.redd.it/': { status: 403, body: 'no' } })))
+    expect(none.notes).toEqual(["1 picture couldn't be downloaded."])
+  })
+
+  it("says so when a Reddit video can't be fetched because yt-dlp isn't installed", async () => {
+    const post = await readLink(GULLS, ON, deps(setup({ ytdlp: false }), fakeRun(() => {}), fakeFetch({ 'https://www.reddit.com/': redditPost({ is_video: true }) })))
+    expect(post).toMatchObject({ kind: 'video', title: 'A gull' })
+    expect(post.notes).toEqual(["Couldn't get the video's sound: yt-dlp isn't installed yet (Settings → Link Reader → Install), so videos and posts can't be read (web pages can)."])
+  })
+
   it("reads an X post's text from X's oEmbed when yt-dlp finds no video", async () => {
     const base = setup()
     const run = fakeRun(() => ({ code: 1, stderr: 'ERROR: [twitter] 20: No video could be found in this tweet' }))
