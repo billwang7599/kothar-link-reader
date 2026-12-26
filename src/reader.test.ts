@@ -1,4 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -391,6 +393,45 @@ describe('web pages', () => {
   it('an offline computer or a missing host is a clear failure', async () => {
     const base = setup()
     await expect(readLink('https://nowhere.example/', ON, deps(base, fakeRun(() => {}), fakeFetch({})))).rejects.toMatchObject({ kind: 'not-found' })
+  })
+})
+
+describe("the user's own computer", () => {
+  // The whole tool with its real fetch, as Kothar runs it, and a server on this computer.
+  it("isn't read, however the address is written, and never gets a request", async () => {
+    let requests = 0
+    const server = createServer((_request, response) => {
+      requests++
+      response.writeHead(200, { 'content-type': 'text/plain' }).end('A private page on this computer, long enough to pass for a real one.')
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const root = mkdtempSync(join(tmpdir(), 'link-reader-tool-'))
+      cleanups.push(root)
+      const host = { storage: { dir: join(root, 'ext') }, space: () => ({ id: 'space1' }), chatStorage: (id: string) => ({ dir: join(root, 'chats', id) }), run: async () => ({ code: 1, stdout: '', stderr: '' }), extensionEnabled: () => false }
+      const { port } = server.address() as AddressInfo
+      for (const address of ['127.0.0.1', '[::ffff:127.0.0.1]', '2130706433', 'localhost']) {
+        const result = (await createLinkReader().tools![0]!.run({ url: `http://${address}:${port}/` }, { caller: { id: 'space1', name: 's', engine: 'fake' }, values: {}, host: host as never })) as { isError?: boolean; content: { text?: string }[] }
+        expect(result.isError).toBe(true)
+        expect(result.content[0]!.text).toMatch(/isn't a public address/)
+      }
+      expect(requests).toBe(0)
+    } finally {
+      server.close()
+    }
+  })
+
+  it("yt-dlp gets no reader for other addresses, so a post can't send it to one", async () => {
+    const args = ytdlpArgs({ paths: pathsOf('/x') }, 'x', ['u'])
+    expect(args[args.indexOf('--use-extractors') + 1]).toBe('default,-generic')
+  })
+
+  it("a share link yt-dlp doesn't know is followed to its post, and nowhere else", async () => {
+    const run = fakeRun((_c, args) => (args.at(-1)!.includes('/p/DgYNfWAIOp2') ? { stdout: JSON.stringify(CAROUSEL_INFO) } : { code: 1, stderr: `ERROR: No suitable extractor found for URL ${args.at(-1)}` }))
+    const to = (url: string) => fakeFetch({ 'https://www.instagram.com/share/': { body: 'x', url } })
+    const post = await readLink('https://www.instagram.com/share/p/BAx1', { ...ON, pictures: false }, deps(setup(), run, to('https://www.instagram.com/p/DgYNfWAIOp2/')))
+    expect(post).toMatchObject({ items: 2, author: 'Asian Students in America' })
+    await expect(readLink('https://www.instagram.com/share/p/BAx1', ON, deps(setup(), run, to('https://example.com/p/DgYNfWAIOp2/')))).rejects.toMatchObject({ kind: 'unsupported' })
   })
 })
 

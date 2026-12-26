@@ -119,7 +119,7 @@ export function ytdlpProblem(stderr: string, code: number | null): ReadError {
   if (/login required|log in|sign in|use --cookies|--cookies-from-browser|age[- ]restricted|inappropriate for some users|authentication/i.test(text)) return new ReadError('login', `the post can only be seen signed in${why}`)
   if (/HTTP Error 404|not found|does not exist|video unavailable|has been removed|no longer available|this post is unavailable/i.test(text)) return new ReadError('not-found', `the post isn't there${why}`)
   if (/HTTP Error 403|forbidden|blocked/i.test(text)) return new ReadError('blocked', `the site refused the reader${why}`)
-  if (/unsupported url/i.test(text)) return new ReadError('unsupported', `yt-dlp doesn't know this kind of link${why}`)
+  if (/unsupported url|no suitable extractor/i.test(text)) return new ReadError('unsupported', `yt-dlp doesn't know this kind of link${why}`)
   if (code === null) return new ReadError('failed', `yt-dlp took too long${why}`)
   return new ReadError('failed', `yt-dlp couldn't read it${why}`)
 }

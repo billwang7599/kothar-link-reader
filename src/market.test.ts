@@ -353,6 +353,17 @@ describe('reading in your Chrome through Browser', () => {
     expect(chrome.tabs).toEqual([])
   })
 
+  it('a page that led Chrome to a private address is refused, and nothing of it comes back', async () => {
+    const url = 'https://www.ebay.com/sch/i.html?_nkw=road+bike'
+    const chrome = fakeChrome({ [url]: fixture('ebay-search-cards.html') })
+    const asked: string[] = []
+    const isPublic = async (at: URL) => (asked.push(at.href), false)
+    const error = await readLink(url, ON, deps(blocked(), { ...route(chrome), isPublic })).then(() => undefined, (e: unknown) => e as ReadError)
+    expect(error).toMatchObject({ kind: 'unsupported', message: expect.stringMatching(/led your Chrome to www\.ebay\.com, which isn't a public address/) })
+    expect(asked).toEqual([url])
+    expect(chrome.tabs).toEqual([])
+  })
+
   it("a bot check Chrome passes by itself (daangn's AWS WAF) reloads into the page: read again once it has", async () => {
     const url = 'https://www.daangn.com/kr/buy-sell/?search=%EC%9E%90%EC%A0%84%EA%B1%B0'
     const chrome = fakeChrome({ [url]: fixture('daangn-waf.html') }, { later: { [url]: fixture('daangn-search-remix.html') } })

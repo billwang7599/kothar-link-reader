@@ -9,18 +9,17 @@ import { parseHTML } from 'linkedom'
 import { NOT_CONNECTED, readInBrowser, type BrowserRoute } from './browser.ts'
 import { extractPage, type Extracted, type Listing } from './extract.ts'
 import { challengeOf, pageProblem, ReadError, type FailureKind } from './honest.ts'
+import type { Fetch } from './public-fetch.ts'
 import type { Post } from './reader.ts'
 import { isMarket, listingIdOf, SITE_NAMES, type MarketSite, type Site } from './sites.ts'
 import { fetchPage, readHtml, textOf } from './web.ts'
-
-type Fetch = typeof fetch
 
 export const MAX_LISTINGS = 50
 export const BROWSER_TEXT_MAX = 60_000
 export const SETTING_LABEL = 'Use Browser for pages that need sign-in'
 // What a browser sends for a link typed or pasted in. Facebook Marketplace answers 400 without it, and its page with
-// the listings with it. Only for marketplace pages, so other sites' reads stay as tested (Instagram's embed page changes
-// with it).
+// the listings with it; instagr.am answers its short links the same way. Only for those, so other sites' reads stay as tested
+// (Instagram's embed page changes with it).
 export const NAVIGATION_HEADERS: Readonly<Record<string, string>> = { 'sec-fetch-site': 'none' }
 
 // The failures worth a second try in the user's Chrome: what a signed-in, real browser gets past.
@@ -101,6 +100,8 @@ export async function readViaBrowser(route: BrowserRoute | undefined, url: URL, 
     const failure = error instanceof ReadError ? error : new ReadError('failed', (error as Error).message)
     throw new ReadError(failure.kind, `${why}, and reading it in your Chrome failed too: ${failure.message.replace(/\.$/, '')}`)
   }
+  // Chrome follows redirects by itself, so where it ended up is checked after, and nothing of a private page is kept.
+  if (route.isPublic && URL.canParse(got.url) && !(await route.isPublic(new URL(got.url)))) throw new ReadError('unsupported', `the link led your Chrome to ${new URL(got.url).host}, which isn't a public address. Link Reader reads the public web only`)
   const host = url.hostname.replace(/^www\./, '')
   const note = `Read in your own Chrome through Kothar's Browser, because a plain read failed: ${why}.`
   if (got.login) throw new ReadError('login', `${host} showed its sign-in page in your Chrome too: sign in to ${host} in Chrome, then read the link again`)

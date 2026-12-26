@@ -5,6 +5,7 @@ import { availableParallelism } from 'node:os'
 import { chmodSync, copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { ExtensionRun, ExtensionSetup, ExtensionValues } from '@kothar/extension-api'
+import type { Fetch } from './public-fetch.ts'
 import {
   legacyWhisper,
   pathsOf,
@@ -23,7 +24,6 @@ import {
 } from './tools.ts'
 
 type Report = (update: { text?: string; progress?: number }) => void
-type Fetch = typeof fetch
 
 export const transcribeOn = (values: ExtensionValues) => values.transcribe !== false
 
@@ -48,7 +48,7 @@ export async function download(
   label: string,
   span: [number, number],
 ): Promise<{ bytes: number; sha256: string; headers: Headers }> {
-  const response = await fetchImpl(url, { redirect: 'follow' })
+  const response = await fetchImpl(url)
   if (!response.ok || !response.body) throw new Error(`Couldn't download ${label}: ${url} answered ${response.status}`)
   const total = Number(response.headers.get('content-length')) || 0
   mkdirSync(dirname(file), { recursive: true })
@@ -106,7 +106,7 @@ export function checksumOf(sums: string, name: string): string | undefined {
 }
 
 async function text(fetchImpl: Fetch, url: string): Promise<string> {
-  const response = await fetchImpl(url, { redirect: 'follow' })
+  const response = await fetchImpl(url)
   if (!response.ok) throw new Error(`${url} answered ${response.status}`)
   return response.text()
 }

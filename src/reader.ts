@@ -10,13 +10,12 @@ import { pageProblem, ReadError, ytdlpProblem } from './honest.ts'
 import { instagramCode, isMarket, parseLink, readIdOf, siteOf, type Site } from './sites.ts'
 import type { BrowserRoute } from './browser.ts'
 import type { Listing } from './extract.ts'
-import { BROWSER_HELPS, readMarketplace, readViaBrowser } from './market.ts'
+import type { Fetch } from './public-fetch.ts'
+import { BROWSER_HELPS, NAVIGATION_HEADERS, readMarketplace, readViaBrowser } from './market.ts'
 import { findProgram } from './setup.ts'
 import { whisperArgs, whisperReady, type Paths } from './tools.ts'
 import { fetchPage, readHtml, readWebPage, textOf, USER_AGENT } from './web.ts'
 import { parseHTML } from 'linkedom'
-
-type Fetch = typeof fetch
 
 export type Counts = { views?: number; likes?: number; comments?: number; shares?: number; score?: number }
 
@@ -73,6 +72,8 @@ const isoOf = (seconds: unknown, ymd?: unknown) => {
 
 // yt-dlp, held to public content: no config files (a user's config could add cookies), no cookies, no browser logins,
 // its cache in Link Reader's folder, and only a local Node for YouTube's player code (never a remote download).
+// yt-dlp follows redirects by itself. It's kept to the sites it has a reader for: without "generic", its reader for any
+// other address, a post can't send it on to one on the user's own network.
 export function ytdlpArgs(deps: Pick<Deps, 'paths' | 'node'>, site: Site, extra: string[]): string[] {
   return [
     '--ignore-config',
@@ -82,6 +83,8 @@ export function ytdlpArgs(deps: Pick<Deps, 'paths' | 'node'>, site: Site, extra:
     deps.paths.cache,
     '--socket-timeout',
     '20',
+    '--use-extractors',
+    'default,-generic',
     '--no-progress',
     '--no-color',
     ...(deps.node ? ['--js-runtimes', `node:${deps.node}`] : []),
@@ -100,6 +103,19 @@ export async function ytdlpInfo(deps: Deps, site: Site, url: string): Promise<In
     return JSON.parse(stdout) as Info
   } catch {
     throw new ReadError('failed', "yt-dlp's answer wasn't readable")
+  }
+}
+
+// The details, and the address they were found at. Some links a site hands out (instagram.com/share/…, instagr.am,
+// m.tiktok.com) only redirect to the post, and yt-dlp's site readers don't know them, so those redirects are followed here.
+async function findPost(deps: Deps, site: Site, url: string): Promise<{ info: Info; address: string }> {
+  try {
+    return { info: await ytdlpInfo(deps, site, url), address: url }
+  } catch (error) {
+    if (!(error instanceof ReadError) || error.kind !== 'unsupported') throw error
+    const { finalUrl } = await fetchPage(deps.fetch, url, undefined, NAVIGATION_HEADERS).catch(() => ({ finalUrl: url }))
+    if (finalUrl === url || siteOf(new URL(finalUrl)) !== site) throw error
+    return { info: await ytdlpInfo(deps, site, finalUrl), address: finalUrl }
   }
 }
 
@@ -263,7 +279,7 @@ async function transcriptFor(deps: Deps, options: ReadOptions, info: Info, post:
 const EXT: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/heic': 'heic' }
 
 async function savePicture(deps: Deps, url: string, readDir: string, n: number): Promise<string | undefined> {
-  const response = await deps.fetch(url, { headers: { 'user-agent': USER_AGENT }, signal: AbortSignal.timeout(30_000), redirect: 'follow' })
+  const response = await deps.fetch(url, { headers: { 'user-agent': USER_AGENT }, signal: AbortSignal.timeout(30_000) })
   const type = (response.headers.get('content-type') ?? '').split(';')[0]!.trim()
   if (!response.ok || !type.startsWith('image/')) return undefined
   const file = join(readDir, `picture-${n}.${EXT[type] ?? 'jpg'}`)
@@ -309,22 +325,22 @@ async function picturesOf(deps: Deps, info: Info, post: Post, url: URL, readDir:
 }
 
 async function readWithYtdlp(deps: Deps, options: ReadOptions, url: URL, site: Site, id: string, readDir: string): Promise<Post> {
-  const info = await ytdlpInfo(deps, site, url.href)
+  const { info, address } = await findPost(deps, site, url.href)
   const post = postFromInfo(info, site, url.href, id)
   const entries = Array.isArray(info.entries) ? (info.entries as Info[]) : []
   if (entries.length) {
-    if (options.pictures) await picturesOf(deps, info, post, url, readDir)
+    if (options.pictures) await picturesOf(deps, info, post, new URL(address), readDir)
     // A carousel's videos: the first few get transcripts, in order.
     const videos = entries.map((entry, i) => [entry, i + 1] as const).filter(([entry]) => hasVideo(entry))
     if (videos.length) {
       const [entry, n] = videos[0]!
-      await transcriptFor(deps, options, entry, post, url.href, readDir, n)
+      await transcriptFor(deps, options, entry, post, address, readDir, n)
       if (post.transcript) post.notes.push(`The transcript is of item ${n}${videos.length > 1 ? ` (the post has ${videos.length} videos; only the first is transcribed)` : ''}.`)
     }
   } else if (post.kind === 'video') {
-    await transcriptFor(deps, options, info, post, url.href, readDir)
+    await transcriptFor(deps, options, info, post, address, readDir)
   } else if (options.pictures) {
-    await picturesOf(deps, info, post, url, readDir)
+    await picturesOf(deps, info, post, new URL(address), readDir)
   }
   if (!post.caption && !post.title && !post.transcript && !post.pictures.length) throw new ReadError('empty', 'the post came back with no caption, text, transcript or pictures')
   return post
@@ -382,9 +398,9 @@ async function readReddit(deps: Deps, options: ReadOptions, url: URL, id: string
   }
   if (p.is_video && options.transcribe && existsSync(deps.paths.ytdlp)) {
     try {
-      const info = await ytdlpInfo(deps, 'reddit', url.href)
+      const { info, address } = await findPost(deps, 'reddit', url.href)
       post.durationSeconds = num(info.duration)
-      await transcriptFor(deps, options, info, post, url.href, readDir)
+      await transcriptFor(deps, options, info, post, address, readDir)
     } catch (error) {
       post.notes.push(`Couldn't get the video's sound: ${(error as Error).message}.`)
     }

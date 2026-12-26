@@ -20,7 +20,8 @@ import { join } from 'node:path'
 import type { ChatSummary, Extension, ExtensionHost, McpToolResult } from '@kothar/extension-api'
 import { formatPost } from './format.ts'
 import { failureText, ReadError } from './honest.ts'
-import { readLink, sizeOf, type Deps, type Post } from './reader.ts'
+import { isPublicSite, publicFetch, type Fetch } from './public-fetch.ts'
+import { readLink, sizeOf, type Post } from './reader.ts'
 import { createSetup, transcribeOn, updateYtdlp } from './setup.ts'
 import { SETTING_LABEL } from './market.ts'
 import { pathsOf } from './tools.ts'
@@ -52,7 +53,7 @@ export function toolResult(post: Post, dir: string): McpToolResult {
   return { content: [{ type: 'text', text: reply + more }, ...pictures] }
 }
 
-export function createLinkReader(deps: { fetch: Deps['fetch'] } = { fetch: (...a) => fetch(...a) }): Extension {
+export function createLinkReader(deps: { fetch: Fetch } = { fetch: publicFetch }): Extension {
   return {
     id: ID,
     name: 'Link Reader',
@@ -157,6 +158,7 @@ export function createLinkReader(deps: { fetch: Deps['fetch'] } = { fetch: (...a
                     }
                   },
                   call: (name, toolInput) => host.callTool(caller.id, name, toolInput),
+                  isPublic: isPublicSite,
                 },
               },
             )

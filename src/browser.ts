@@ -20,6 +20,7 @@ export type BrowserRoute = {
   on: boolean // the setting: Use Browser for pages that need sign-in
   connected: () => boolean // Browser is on in Kothar (host.extensionEnabled('browser'))
   call: CallTool
+  isPublic?: (url: URL) => Promise<boolean> // whether where Chrome ended up is on the public web (public-fetch.ts)
 }
 
 export const BROWSER_SETTINGS_PATH = 'Settings → Browser'
