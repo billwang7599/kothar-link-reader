@@ -3,7 +3,7 @@
 // Every route either returns real content or throws a ReadError saying why it couldn't.
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import type { ExtensionRun } from '@kothar/extension-api'
 import { captionText, pickTrack, type Tracks } from './captions.ts'
 import { pageProblem, ReadError, ytdlpProblem } from './honest.ts'
@@ -12,7 +12,9 @@ import type { BrowserRoute } from './browser.ts'
 import type { Listing } from './extract.ts'
 import type { Fetch } from './public-fetch.ts'
 import { BROWSER_HELPS, NAVIGATION_HEADERS, readMarketplace, readViaBrowser } from './market.ts'
+import { formatPost } from './format.ts'
 import { findProgram } from './setup.ts'
+import { keepRead, savedRead, shareRead } from './store.ts'
 import { whisperArgs, whisperReady, type Paths } from './tools.ts'
 import { fetchPage, readHtml, readWebPage, textOf, USER_AGENT } from './web.ts'
 import { parseHTML } from 'linkedom'
@@ -465,40 +467,43 @@ async function readPage(deps: Deps, url: URL, id: string): Promise<Post> {
   }
 }
 
-function clearDir(dir: string) {
-  if (!existsSync(dir)) return
-  for (const name of readdirSync(dir)) rmSync(join(dir, name), { recursive: true, force: true })
+// The link's own route, else, signed in or past a bot check, the user's own Chrome, when they let it.
+async function readFrom(deps: Deps, options: ReadOptions, url: URL, site: Site, id: string, readDir: string): Promise<Post> {
+  try {
+    if (site === 'web') return await readPage(deps, url, id)
+    if (isMarket(site)) return await readMarketplace(deps.fetch, url, site, id)
+    if (site === 'reddit') return await readReddit(deps, options, url, id, readDir)
+    if (site === 'x') return await readX(deps, options, url, id, readDir)
+    return await readWithYtdlp(deps, options, url, site, id, readDir)
+  } catch (error) {
+    if (error instanceof ReadError && BROWSER_HELPS.has(error.kind)) return await readViaBrowser(deps.browser, url, site, id, error)
+    throw error
+  }
 }
 
-// Reads a link into <deps.dir>/<read id>/, replacing an earlier read of the same link.
+// Reads a link into <deps.dir>/<read id>/, replacing an earlier read of the same link once this one is complete. A
+// failed read keeps nothing of its own and says when an earlier copy is still there (ReadError's saved).
 export async function readLink(input: string, options: ReadOptions, deps: Deps): Promise<Post> {
   const url = parseLink(input)
   const site = siteOf(url)
   const id = readIdOf(url, site)
-  const readDir = join(deps.dir, id)
-  clearDir(readDir)
-  mkdirSync(readDir, { recursive: true })
-  try {
+  const home = join(deps.dir, id)
+  const sameRead = JSON.stringify([url.href, options.transcribe, options.pictures, deps.transcribeOn, deps.browser?.on])
+  return shareRead(home, sameRead, async () => {
     try {
-      return site === 'web'
-        ? await readPage(deps, url, id)
-        : isMarket(site)
-          ? await readMarketplace(deps.fetch, url, site, id)
-          : site === 'reddit'
-            ? await readReddit(deps, options, url, id, readDir)
-            : site === 'x'
-              ? await readX(deps, options, url, id, readDir)
-              : await readWithYtdlp(deps, options, url, site, id, readDir)
+      return await keepRead(deps.dir, id, async (fresh) => {
+        const post = await readFrom(deps, options, url, site, id, fresh)
+        // Written in the new folder, but named as they will be once it's in place.
+        post.pictures = post.pictures.map((file) => join(home, basename(file)))
+        writeFileSync(join(fresh, 'read.md'), `${formatPost(post, home).full}\n`)
+        writeFileSync(join(fresh, 'read.json'), `${JSON.stringify({ ...post, readAt: (deps.now?.() ?? new Date()).toISOString() }, null, 2)}\n`)
+        return post
+      })
     } catch (error) {
-      // Signed in, or past a bot check, in the user's own Chrome, when they let it.
-      if (error instanceof ReadError && BROWSER_HELPS.has(error.kind)) return await readViaBrowser(deps.browser, url, site, id, error)
-      throw error
+      const { kind, message } = error instanceof ReadError ? error : new ReadError('failed', (error as Error).message)
+      throw new ReadError(kind, message, savedRead(deps.dir, id))
     }
-  } catch (error) {
-    // A failed read keeps nothing.
-    rmSync(readDir, { recursive: true, force: true })
-    throw error
-  }
+  })
 }
 
 // Total bytes of a folder, for the settings readout.

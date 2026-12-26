@@ -15,7 +15,7 @@
 // - files: saves pictures and transcripts (binary files host.storage can't write), and deletes the audio after.
 // - readChats: host.space, to find the space a chat belongs to.
 // - chatFiles: host.chatStorage, the space's own folder, where reads are kept.
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ChatSummary, Extension, ExtensionHost, McpToolResult } from '@kothar/extension-api'
 import { formatPost } from './format.ts'
@@ -41,10 +41,9 @@ function readsDir(host: ExtensionHost, caller: ChatSummary): string {
 
 const MIME: Record<string, string> = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif' }
 
+// What the agent gets of a read kept in dir.
 export function toolResult(post: Post, dir: string): McpToolResult {
-  const { full, reply } = formatPost(post, dir)
-  writeFileSync(join(dir, 'read.md'), `${full}\n`)
-  writeFileSync(join(dir, 'read.json'), `${JSON.stringify(post, null, 2)}\n`)
+  const { reply } = formatPost(post, dir)
   const pictures = post.pictures.slice(0, INLINE_PICTURES).flatMap((file) => {
     const mimeType = MIME[file.split('.').pop()!.toLowerCase()]
     return mimeType ? [{ type: 'image', data: readFileSync(file).toString('base64'), mimeType }] : []

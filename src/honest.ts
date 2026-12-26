@@ -1,6 +1,8 @@
 // Honest failures. A block page, a "please update your browser" page, a sign-in wall or an empty page is a failure with
 // a reason, never a result: an agent handed a block page as the post will describe the block page as the post.
 
+import type { SavedRead } from './store.ts'
+
 export type FailureKind =
   | 'blocked' // the site refused an automated reader (bot check, "you've been blocked", Cloudflare)
   | 'login' // the content needs a sign-in, which Link Reader never does
@@ -16,9 +18,11 @@ export type FailureKind =
 
 export class ReadError extends Error {
   readonly kind: FailureKind
-  constructor(kind: FailureKind, message: string) {
+  readonly saved?: SavedRead // an earlier read of the same link, still there
+  constructor(kind: FailureKind, message: string, saved?: SavedRead) {
     super(message)
     this.kind = kind
+    this.saved = saved
   }
 }
 
@@ -139,7 +143,11 @@ export function challengeOf(html: string): ReadError | undefined {
   return hit && new ReadError('blocked', `the site answered with ${hit[1]} instead of the page`)
 }
 
+// 2026-12-20 14:03 UTC
+const minuteOf = (iso: string) => `${new Date(iso).toISOString().slice(0, 16).replace('T', ' ')} UTC`
+
 export function failureText(url: string, error: ReadError): string {
   const next = NEXT_STEP[error.kind]
-  return [`Couldn't read ${url}`, `${FAILURE_TITLES[error.kind]}: ${error.message}.`.replace(/\.\.$/, '.'), next].filter(Boolean).join('\n')
+  const older = error.saved && `An older copy of this link, read on ${minuteOf(error.saved.readAt)}, is still saved in ${error.saved.file}. If you use it, say how old it is.`
+  return [`Couldn't read ${url}`, `${FAILURE_TITLES[error.kind]}: ${error.message}.`.replace(/\.\.$/, '.'), next, older].filter(Boolean).join('\n')
 }

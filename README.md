@@ -78,7 +78,8 @@ most reliable route, but it needs a developer key. Link Reader doesn't use it.
   files: there's no Python, no onnxruntime and no telemetry, and it opens no network connections.
 - **It keeps only what the agent needs.** A video's audio is deleted as soon as it's transcribed. Each read is kept in
   the space's own folder, `chats/<space id>/link-reader/<site>-<post id>/`: `read.md` (what the agent got, uncut),
-  `read.json` and any pictures. Reading the same link again replaces it; a failed read keeps nothing.
+  `read.json` and any pictures. Reading the same link again replaces it once the
+  new read is complete. If that read fails, the copy you had stays, and the agent is told it's there and how old it is.
 
 ## Settings
 
