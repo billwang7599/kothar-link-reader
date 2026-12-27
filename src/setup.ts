@@ -5,6 +5,8 @@ import { availableParallelism } from 'node:os'
 import { chmodSync, copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { ExtensionRun, ExtensionSetup, ExtensionValues } from '@kothar/extension-api'
+import { megabytes } from './plain.ts'
+import type { Fetch } from './public-fetch.ts'
 import {
   legacyWhisper,
   pathsOf,
@@ -23,7 +25,6 @@ import {
 } from './tools.ts'
 
 type Report = (update: { text?: string; progress?: number }) => void
-type Fetch = typeof fetch
 
 export const transcribeOn = (values: ExtensionValues) => values.transcribe !== false
 
@@ -34,8 +35,6 @@ export function setupDescription(values: ExtensionValues): string {
     ? `${base} With transcription on, it also downloads Whisper's source (about ${SIZES.source} MB) and builds it on this computer, which takes about a minute and needs a C++ compiler (on a Mac, Apple's Command Line Tools), then its small speech model (about ${SIZES.model} MB), so videos without captions are turned into text on this computer. About ${SIZES.ytdlp + whisper} MB in all, plus CMake (about ${SIZES.cmake} MB, deleted after the build) if this computer has none. Web pages need none of it.`
     : `${base} Web pages need nothing installed.`
 }
-
-const mb = (bytes: number) => `${Math.max(1, Math.round(bytes / 1e6))} MB`
 
 // Downloads url to file, with its size in the progress text. Between chunks it makes a no-op run, which rejects once the
 // user has pressed Cancel, so a cancelled install stops mid-download too.
@@ -48,7 +47,7 @@ export async function download(
   label: string,
   span: [number, number],
 ): Promise<{ bytes: number; sha256: string; headers: Headers }> {
-  const response = await fetchImpl(url, { redirect: 'follow' })
+  const response = await fetchImpl(url)
   if (!response.ok || !response.body) throw new Error(`Couldn't download ${label}: ${url} answered ${response.status}`)
   const total = Number(response.headers.get('content-length')) || 0
   mkdirSync(dirname(file), { recursive: true })
@@ -66,7 +65,7 @@ export async function download(
         checked = bytes
         await cancelPoint(run)
         const share = total ? bytes / total : 0
-        report({ text: `Downloading ${label}: ${mb(bytes)}${total ? ` of ${mb(total)}` : ''}`, progress: span[0] + (span[1] - span[0]) * share })
+        report({ text: `Downloading ${label}: ${megabytes(bytes)}${total ? ` of ${megabytes(total)}` : ''}`, progress: span[0] + (span[1] - span[0]) * share })
       }
     }
     await new Promise<void>((resolve, reject) => out.end((error?: Error | null) => (error ? reject(error) : resolve())))
@@ -77,7 +76,7 @@ export async function download(
   }
   if (total && bytes !== total) {
     rmSync(part, { force: true })
-    throw new Error(`The ${label} download stopped early (${mb(bytes)} of ${mb(total)})`)
+    throw new Error(`The ${label} download stopped early (${megabytes(bytes)} of ${megabytes(total)})`)
   }
   renameSync(part, file)
   report({ progress: span[1] })
@@ -106,7 +105,7 @@ export function checksumOf(sums: string, name: string): string | undefined {
 }
 
 async function text(fetchImpl: Fetch, url: string): Promise<string> {
-  const response = await fetchImpl(url, { redirect: 'follow' })
+  const response = await fetchImpl(url)
   if (!response.ok) throw new Error(`${url} answered ${response.status}`)
   return response.text()
 }

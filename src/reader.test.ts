@@ -1,9 +1,11 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ExtensionRun } from '@kothar/extension-api'
-import { ReadError } from './honest.ts'
+import { failureText, ReadError } from './honest.ts'
 import { createLinkReader, toolResult, TOOL } from './index.ts'
 import { bestThumbnail, embedPictures, readLink, sizeOf, ytdlpArgs, type Deps } from './reader.ts'
 import { pathsOf } from './tools.ts'
@@ -155,6 +157,13 @@ describe('YouTube', () => {
   it('without yt-dlp installed, says setup is needed', async () => {
     const base = setup({ ytdlp: false })
     await expect(readLink('https://youtu.be/jNQXAC9IVRw', ON, deps(base, fakeRun(() => {}), fakeFetch({})))).rejects.toMatchObject({ kind: 'setup' })
+  })
+
+  it("points to Install where Kothar has it, on Link Reader's own page in Settings", async () => {
+    expect(failureText('https://youtu.be/x', new ReadError('setup', "yt-dlp isn't installed yet"))).toMatch(/Ask the user to open Settings → Link Reader and press Install\.$/)
+    const run = fakeRun((_c, args) => (args.includes('-J') ? { stdout: JSON.stringify(REEL_INFO) } : { code: 1 }))
+    const post = await readLink('https://www.instagram.com/reel/Dg_YEJhhDl-/', ON, deps(setup(), run, fakeFetch({})))
+    expect(post.notes.join(' ')).toContain("Whisper isn't installed yet (Settings → Link Reader → Install)")
   })
 })
 
@@ -394,6 +403,45 @@ describe('web pages', () => {
   })
 })
 
+describe("the user's own computer", () => {
+  // The whole tool with its real fetch, as Kothar runs it, and a server on this computer.
+  it("isn't read, however the address is written, and never gets a request", async () => {
+    let requests = 0
+    const server = createServer((_request, response) => {
+      requests++
+      response.writeHead(200, { 'content-type': 'text/plain' }).end('A private page on this computer, long enough to pass for a real one.')
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const root = mkdtempSync(join(tmpdir(), 'link-reader-tool-'))
+      cleanups.push(root)
+      const host = { storage: { dir: join(root, 'ext') }, space: () => ({ id: 'space1' }), chatStorage: (id: string) => ({ dir: join(root, 'chats', id) }), run: async () => ({ code: 1, stdout: '', stderr: '' }), extensionEnabled: () => false }
+      const { port } = server.address() as AddressInfo
+      for (const address of ['127.0.0.1', '[::ffff:127.0.0.1]', '2130706433', 'localhost']) {
+        const result = (await createLinkReader().tools![0]!.run({ url: `http://${address}:${port}/` }, { caller: { id: 'space1', name: 's', engine: 'fake' }, values: {}, host: host as never })) as { isError?: boolean; content: { text?: string }[] }
+        expect(result.isError).toBe(true)
+        expect(result.content[0]!.text).toMatch(/isn't a public address/)
+      }
+      expect(requests).toBe(0)
+    } finally {
+      server.close()
+    }
+  })
+
+  it("yt-dlp gets no reader for other addresses, so a post can't send it to one", async () => {
+    const args = ytdlpArgs({ paths: pathsOf('/x') }, 'x', ['u'])
+    expect(args[args.indexOf('--use-extractors') + 1]).toBe('default,-generic')
+  })
+
+  it("a share link yt-dlp doesn't know is followed to its post, and nowhere else", async () => {
+    const run = fakeRun((_c, args) => (args.at(-1)!.includes('/p/DgYNfWAIOp2') ? { stdout: JSON.stringify(CAROUSEL_INFO) } : { code: 1, stderr: `ERROR: No suitable extractor found for URL ${args.at(-1)}` }))
+    const to = (url: string) => fakeFetch({ 'https://www.instagram.com/share/': { body: 'x', url } })
+    const post = await readLink('https://www.instagram.com/share/p/BAx1', { ...ON, pictures: false }, deps(setup(), run, to('https://www.instagram.com/p/DgYNfWAIOp2/')))
+    expect(post).toMatchObject({ items: 2, author: 'Asian Students in America' })
+    await expect(readLink('https://www.instagram.com/share/p/BAx1', ON, deps(setup(), run, to('https://example.com/p/DgYNfWAIOp2/')))).rejects.toMatchObject({ kind: 'unsupported' })
+  })
+})
+
 describe('Reddit and X', () => {
   it("reads a Reddit post and its top comments from Reddit's public JSON", async () => {
     const base = setup()
@@ -406,6 +454,29 @@ describe('Reddit and X', () => {
     const post = await readLink('https://old.reddit.com/r/rust/comments/1abcd2/why/', ON, deps(base, fakeRun(() => {}), fetchImpl))
     expect(seen[0]).toBe('https://www.reddit.com/r/rust/comments/1abcd2/why.json?raw_json=1&limit=20')
     expect(post).toMatchObject({ title: 'Why is my build slow?', author: 'u/ferris', handle: 'r/rust', counts: { score: 42, comments: 3 }, comments: [{ author: 'crab', text: 'Try sccache.' }] })
+  })
+
+  const redditPost = (data: object) => ({ type: 'application/json', body: JSON.stringify([{ data: { children: [{ kind: 't3', data: { title: 'A gull', author: 'ferris', ...data } }] } }]) })
+  const GULLS = 'https://www.reddit.com/r/birds/comments/1abcd3/gull/'
+
+  it("says which of a Reddit post's pictures are missing", async () => {
+    const gallery = redditPost({
+      gallery_data: { items: [{ media_id: 'a' }, { media_id: 'b' }, { media_id: 'c' }] },
+      media_metadata: { a: { s: { u: 'https://preview.redd.it/a.jpg' } }, b: { s: { u: 'https://preview.redd.it/b.jpg' } }, c: { status: 'failed' } },
+    })
+    const some = await readLink(GULLS, ON, deps(setup(), fakeRun(() => {}), fakeFetch({ 'https://www.reddit.com/': gallery, 'https://preview.redd.it/a.jpg': { type: 'image/jpeg', body: JPEG } })))
+    expect(some.pictures).toHaveLength(1)
+    expect(some.notes).toEqual(["2 pictures couldn't be downloaded."])
+
+    const single = redditPost({ url_overridden_by_dest: 'https://i.redd.it/gull.png' })
+    const none = await readLink(GULLS, ON, deps(setup(), fakeRun(() => {}), fakeFetch({ 'https://www.reddit.com/': single, 'https://i.redd.it/': { status: 403, body: 'no' } })))
+    expect(none.notes).toEqual(["1 picture couldn't be downloaded."])
+  })
+
+  it("says so when a Reddit video can't be fetched because yt-dlp isn't installed", async () => {
+    const post = await readLink(GULLS, ON, deps(setup({ ytdlp: false }), fakeRun(() => {}), fakeFetch({ 'https://www.reddit.com/': redditPost({ is_video: true }) })))
+    expect(post).toMatchObject({ kind: 'video', title: 'A gull' })
+    expect(post.notes).toEqual(["Couldn't get the video's sound: yt-dlp isn't installed yet (Settings → Link Reader → Install), so videos and posts can't be read (web pages can)."])
   })
 
   it("reads an X post's text from X's oEmbed when yt-dlp finds no video", async () => {

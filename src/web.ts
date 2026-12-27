@@ -3,6 +3,8 @@
 import { Readability } from '@mozilla/readability'
 import { parseHTML } from 'linkedom'
 import { challengeOf, pageProblem, ReadError } from './honest.ts'
+import { megabytes } from './plain.ts'
+import type { Fetch } from './public-fetch.ts'
 
 export const USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15 KotharLinkReader/1.0'
@@ -21,8 +23,6 @@ export type Page = {
   contentType: string
 }
 
-type Fetch = typeof fetch
-
 export async function fetchPage(
   fetchImpl: Fetch,
   url: string,
@@ -32,11 +32,11 @@ export async function fetchPage(
   let response: Response
   try {
     response = await fetchImpl(url, {
-      redirect: 'follow',
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
       headers: { 'user-agent': USER_AGENT, accept, 'accept-language': 'en-US,en;q=0.9', ...extraHeaders },
     })
   } catch (error) {
+    if (error instanceof ReadError) throw error
     const cause = (error as { cause?: { code?: string } }).cause?.code
     if ((error as Error).name === 'TimeoutError') throw new ReadError('failed', `the site didn't answer within ${FETCH_TIMEOUT_MS / 1000} seconds`)
     if (cause === 'ENOTFOUND' || cause === 'EAI_AGAIN') throw new ReadError('not-found', `${new URL(url).hostname} doesn't exist or this computer is offline`)
@@ -44,9 +44,9 @@ export async function fetchPage(
   }
   const contentType = (response.headers.get('content-type') ?? '').toLowerCase()
   const length = Number(response.headers.get('content-length')) || 0
-  if (length > MAX_PAGE_BYTES) throw new ReadError('unsupported', `the page is ${Math.round(length / 1e6)} MB, too big to read`)
+  if (length > MAX_PAGE_BYTES) throw new ReadError('unsupported', `the page is ${megabytes(length)}, too big to read`)
   const buffer = Buffer.from(await response.arrayBuffer())
-  if (buffer.length > MAX_PAGE_BYTES) throw new ReadError('unsupported', `the page is over ${MAX_PAGE_BYTES / 1e6} MB, too big to read`)
+  if (buffer.length > MAX_PAGE_BYTES) throw new ReadError('unsupported', `the page is over ${megabytes(MAX_PAGE_BYTES)}, too big to read`)
   return { status: response.status, finalUrl: response.url || url, contentType, body: buffer.toString('utf8') }
 }
 

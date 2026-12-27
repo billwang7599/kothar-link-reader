@@ -3,20 +3,21 @@
 // Every route either returns real content or throws a ReadError saying why it couldn't.
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { availableParallelism } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import type { ExtensionRun } from '@kothar/extension-api'
 import { captionText, pickTrack, type Tracks } from './captions.ts'
-import { pageProblem, ReadError, ytdlpProblem } from './honest.ts'
+import { pageProblem, ReadError, SETTINGS_PATH, ytdlpProblem } from './honest.ts'
 import { instagramCode, isMarket, parseLink, readIdOf, siteOf, type Site } from './sites.ts'
 import type { BrowserRoute } from './browser.ts'
 import type { Listing } from './extract.ts'
-import { BROWSER_HELPS, readMarketplace, readViaBrowser } from './market.ts'
+import type { Fetch } from './public-fetch.ts'
+import { BROWSER_HELPS, NAVIGATION_HEADERS, readMarketplace, readViaBrowser } from './market.ts'
+import { formatPost } from './format.ts'
 import { findProgram } from './setup.ts'
+import { keepRead, savedRead, shareRead } from './store.ts'
 import { whisperArgs, whisperReady, type Paths } from './tools.ts'
 import { fetchPage, readHtml, readWebPage, textOf, USER_AGENT } from './web.ts'
 import { parseHTML } from 'linkedom'
-
-type Fetch = typeof fetch
 
 export type Counts = { views?: number; likes?: number; comments?: number; shares?: number; score?: number }
 
@@ -73,6 +74,8 @@ const isoOf = (seconds: unknown, ymd?: unknown) => {
 
 // yt-dlp, held to public content: no config files (a user's config could add cookies), no cookies, no browser logins,
 // its cache in Link Reader's folder, and only a local Node for YouTube's player code (never a remote download).
+// yt-dlp follows redirects by itself. It's kept to the sites it has a reader for: without "generic", its reader for any
+// other address, a post can't send it on to one on the user's own network.
 export function ytdlpArgs(deps: Pick<Deps, 'paths' | 'node'>, site: Site, extra: string[]): string[] {
   return [
     '--ignore-config',
@@ -82,6 +85,8 @@ export function ytdlpArgs(deps: Pick<Deps, 'paths' | 'node'>, site: Site, extra:
     deps.paths.cache,
     '--socket-timeout',
     '20',
+    '--use-extractors',
+    'default,-generic',
     '--no-progress',
     '--no-color',
     ...(deps.node ? ['--js-runtimes', `node:${deps.node}`] : []),
@@ -93,13 +98,26 @@ export function ytdlpArgs(deps: Pick<Deps, 'paths' | 'node'>, site: Site, extra:
 type Info = Record<string, unknown>
 
 export async function ytdlpInfo(deps: Deps, site: Site, url: string): Promise<Info> {
-  if (!existsSync(deps.paths.ytdlp)) throw new ReadError('setup', "yt-dlp isn't installed yet, so videos and posts can't be read (web pages can)")
+  if (!existsSync(deps.paths.ytdlp)) throw new ReadError('setup', `yt-dlp isn't installed yet (${SETTINGS_PATH} → Install), so videos and posts can't be read (web pages can)`)
   const { code, stdout, stderr } = await deps.run(deps.paths.ytdlp, ytdlpArgs(deps, site, ['-J', '--ignore-no-formats-error', url]), { timeoutMs: YTDLP_TIMEOUT_MS })
   if (code !== 0 || !stdout.trim().startsWith('{')) throw ytdlpProblem(stderr, code)
   try {
     return JSON.parse(stdout) as Info
   } catch {
     throw new ReadError('failed', "yt-dlp's answer wasn't readable")
+  }
+}
+
+// The details, and the address they were found at. Some links a site hands out (instagram.com/share/…, instagr.am,
+// m.tiktok.com) only redirect to the post, and yt-dlp's site readers don't know them, so those redirects are followed here.
+async function findPost(deps: Deps, site: Site, url: string): Promise<{ info: Info; address: string }> {
+  try {
+    return { info: await ytdlpInfo(deps, site, url), address: url }
+  } catch (error) {
+    if (!(error instanceof ReadError) || error.kind !== 'unsupported') throw error
+    const { finalUrl } = await fetchPage(deps.fetch, url, undefined, NAVIGATION_HEADERS).catch(() => ({ finalUrl: url }))
+    if (finalUrl === url || siteOf(new URL(finalUrl)) !== site) throw error
+    return { info: await ytdlpInfo(deps, site, finalUrl), address: finalUrl }
   }
 }
 
@@ -249,7 +267,7 @@ async function transcriptFor(deps: Deps, options: ReadOptions, info: Info, post:
   if (!options.transcribe) return void post.notes.push('No captions, and transcription was turned off for this read.')
   if (!hasAudio(info) && !item) return void post.notes.push('No captions, and the video has no sound to transcribe.')
   if (!deps.transcribeOn) return void post.notes.push("No captions. Transcription is off in Link Reader's settings (Transcribe videos without captions), so there's no transcript.")
-  if (!whisperReady(deps.paths)) return void post.notes.push("No captions, and Whisper isn't installed yet (Link Reader's Options… → Install), so there's no transcript.")
+  if (!whisperReady(deps.paths)) return void post.notes.push(`No captions, and Whisper isn't installed yet (${SETTINGS_PATH} → Install), so there's no transcript.`)
   if ((post.durationSeconds ?? 0) > MAX_TRANSCRIBE_SECONDS) return void post.notes.push(`No captions, and at ${Math.round(post.durationSeconds! / 60)} minutes the video is too long to transcribe here.`)
   try {
     const transcript = await transcribe(deps, url, post.site, readDir, item)
@@ -263,7 +281,7 @@ async function transcriptFor(deps: Deps, options: ReadOptions, info: Info, post:
 const EXT: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/heic': 'heic' }
 
 async function savePicture(deps: Deps, url: string, readDir: string, n: number): Promise<string | undefined> {
-  const response = await deps.fetch(url, { headers: { 'user-agent': USER_AGENT }, signal: AbortSignal.timeout(30_000), redirect: 'follow' })
+  const response = await deps.fetch(url, { headers: { 'user-agent': USER_AGENT }, signal: AbortSignal.timeout(30_000) })
   const type = (response.headers.get('content-type') ?? '').split(';')[0]!.trim()
   if (!response.ok || !type.startsWith('image/')) return undefined
   const file = join(readDir, `picture-${n}.${EXT[type] ?? 'jpg'}`)
@@ -294,8 +312,14 @@ async function picturesOf(deps: Deps, info: Info, post: Post, url: URL, readDir:
     }
   }
   if (!addresses.length) return void post.notes.push("Couldn't find the post's pictures.")
-  if (addresses.length > MAX_PICTURES) post.notes.push(`The post has ${addresses.length} pictures; only the first ${MAX_PICTURES} were saved.`)
-  let failed = 0
+  await savePictures(deps, addresses, post, readDir)
+}
+
+// Saves a post's pictures, and notes the ones that are missing. unlisted: pictures the site says the post has without
+// saying where they are.
+async function savePictures(deps: Deps, addresses: string[], post: Post, readDir: string, unlisted = 0) {
+  if (addresses.length > MAX_PICTURES) post.notes.push(`The post has ${addresses.length + unlisted} pictures; only the first ${MAX_PICTURES} were saved.`)
+  let failed = unlisted
   for (const [i, address] of addresses.slice(0, MAX_PICTURES).entries()) {
     try {
       const file = await savePicture(deps, address, readDir, i + 1)
@@ -305,26 +329,26 @@ async function picturesOf(deps: Deps, info: Info, post: Post, url: URL, readDir:
       failed++
     }
   }
-  if (failed) post.notes.push(`${failed} of the pictures couldn't be downloaded.`)
+  if (failed) post.notes.push(failed === 1 ? "1 picture couldn't be downloaded." : `${failed} pictures couldn't be downloaded.`)
 }
 
 async function readWithYtdlp(deps: Deps, options: ReadOptions, url: URL, site: Site, id: string, readDir: string): Promise<Post> {
-  const info = await ytdlpInfo(deps, site, url.href)
+  const { info, address } = await findPost(deps, site, url.href)
   const post = postFromInfo(info, site, url.href, id)
   const entries = Array.isArray(info.entries) ? (info.entries as Info[]) : []
   if (entries.length) {
-    if (options.pictures) await picturesOf(deps, info, post, url, readDir)
+    if (options.pictures) await picturesOf(deps, info, post, new URL(address), readDir)
     // A carousel's videos: the first few get transcripts, in order.
     const videos = entries.map((entry, i) => [entry, i + 1] as const).filter(([entry]) => hasVideo(entry))
     if (videos.length) {
       const [entry, n] = videos[0]!
-      await transcriptFor(deps, options, entry, post, url.href, readDir, n)
+      await transcriptFor(deps, options, entry, post, address, readDir, n)
       if (post.transcript) post.notes.push(`The transcript is of item ${n}${videos.length > 1 ? ` (the post has ${videos.length} videos; only the first is transcribed)` : ''}.`)
     }
   } else if (post.kind === 'video') {
-    await transcriptFor(deps, options, info, post, url.href, readDir)
+    await transcriptFor(deps, options, info, post, address, readDir)
   } else if (options.pictures) {
-    await picturesOf(deps, info, post, url, readDir)
+    await picturesOf(deps, info, post, new URL(address), readDir)
   }
   if (!post.caption && !post.title && !post.transcript && !post.pictures.length) throw new ReadError('empty', 'the post came back with no caption, text, transcript or pictures')
   return post
@@ -371,20 +395,16 @@ async function readReddit(deps: Deps, options: ReadOptions, url: URL, id: string
   if (link && !link.includes('reddit.com') && !p.is_video && !/\.(?:jpe?g|png|gif|webp)$/i.test(link)) post.notes.push(`The post links to ${link}`)
   if (options.pictures) {
     const meta = (p.media_metadata ?? {}) as Record<string, { s?: { u?: string } }>
-    const gallery = ((p.gallery_data as { items?: { media_id: string }[] } | undefined)?.items ?? []).map((i) => meta[i.media_id]?.s?.u).filter((u): u is string => !!u)
+    const items = (p.gallery_data as { items?: { media_id: string }[] } | undefined)?.items ?? []
+    const gallery = items.map((i) => meta[i.media_id]?.s?.u).filter((u): u is string => !!u)
     const single = link && /\.(?:jpe?g|png|gif|webp)$/i.test(link) ? [link] : []
-    for (const [i, address] of [...gallery, ...single].slice(0, MAX_PICTURES).entries()) {
-      try {
-        const file = await savePicture(deps, address, readDir, i + 1)
-        if (file) post.pictures.push(file)
-      } catch {}
-    }
+    await savePictures(deps, [...gallery, ...single], post, readDir, items.length - gallery.length)
   }
-  if (p.is_video && options.transcribe && existsSync(deps.paths.ytdlp)) {
+  if (p.is_video && options.transcribe) {
     try {
-      const info = await ytdlpInfo(deps, 'reddit', url.href)
+      const { info, address } = await findPost(deps, 'reddit', url.href)
       post.durationSeconds = num(info.duration)
-      await transcriptFor(deps, options, info, post, url.href, readDir)
+      await transcriptFor(deps, options, info, post, address, readDir)
     } catch (error) {
       post.notes.push(`Couldn't get the video's sound: ${(error as Error).message}.`)
     }
@@ -449,40 +469,43 @@ async function readPage(deps: Deps, url: URL, id: string): Promise<Post> {
   }
 }
 
-function clearDir(dir: string) {
-  if (!existsSync(dir)) return
-  for (const name of readdirSync(dir)) rmSync(join(dir, name), { recursive: true, force: true })
+// The link's own route, else, signed in or past a bot check, the user's own Chrome, when they let it.
+async function readFrom(deps: Deps, options: ReadOptions, url: URL, site: Site, id: string, readDir: string): Promise<Post> {
+  try {
+    if (site === 'web') return await readPage(deps, url, id)
+    if (isMarket(site)) return await readMarketplace(deps.fetch, url, site, id)
+    if (site === 'reddit') return await readReddit(deps, options, url, id, readDir)
+    if (site === 'x') return await readX(deps, options, url, id, readDir)
+    return await readWithYtdlp(deps, options, url, site, id, readDir)
+  } catch (error) {
+    if (error instanceof ReadError && BROWSER_HELPS.has(error.kind)) return await readViaBrowser(deps.browser, url, site, id, error)
+    throw error
+  }
 }
 
-// Reads a link into <deps.dir>/<read id>/, replacing an earlier read of the same link.
+// Reads a link into <deps.dir>/<read id>/, replacing an earlier read of the same link once this one is complete. A
+// failed read keeps nothing of its own and says when an earlier copy is still there (ReadError's saved).
 export async function readLink(input: string, options: ReadOptions, deps: Deps): Promise<Post> {
   const url = parseLink(input)
   const site = siteOf(url)
   const id = readIdOf(url, site)
-  const readDir = join(deps.dir, id)
-  clearDir(readDir)
-  mkdirSync(readDir, { recursive: true })
-  try {
+  const home = join(deps.dir, id)
+  const sameRead = JSON.stringify([url.href, options.transcribe, options.pictures, deps.transcribeOn, deps.browser?.on])
+  return shareRead(home, sameRead, async () => {
     try {
-      return site === 'web'
-        ? await readPage(deps, url, id)
-        : isMarket(site)
-          ? await readMarketplace(deps.fetch, url, site, id)
-          : site === 'reddit'
-            ? await readReddit(deps, options, url, id, readDir)
-            : site === 'x'
-              ? await readX(deps, options, url, id, readDir)
-              : await readWithYtdlp(deps, options, url, site, id, readDir)
+      return await keepRead(deps.dir, id, async (fresh) => {
+        const post = await readFrom(deps, options, url, site, id, fresh)
+        // Written in the new folder, but named as they will be once it's in place.
+        post.pictures = post.pictures.map((file) => join(home, basename(file)))
+        writeFileSync(join(fresh, 'read.md'), `${formatPost(post, home).full}\n`)
+        writeFileSync(join(fresh, 'read.json'), `${JSON.stringify({ ...post, readAt: (deps.now?.() ?? new Date()).toISOString() }, null, 2)}\n`)
+        return post
+      })
     } catch (error) {
-      // Signed in, or past a bot check, in the user's own Chrome, when they let it.
-      if (error instanceof ReadError && BROWSER_HELPS.has(error.kind)) return await readViaBrowser(deps.browser, url, site, id, error)
-      throw error
+      const { kind, message } = error instanceof ReadError ? error : new ReadError('failed', (error as Error).message)
+      throw new ReadError(kind, message, savedRead(deps.dir, id))
     }
-  } catch (error) {
-    // A failed read keeps nothing.
-    rmSync(readDir, { recursive: true, force: true })
-    throw error
-  }
+  })
 }
 
 // Total bytes of a folder, for the settings readout.

@@ -50,9 +50,8 @@ most reliable route, but it needs a developer key. Link Reader doesn't use it.
 
 ## What it needs
 
-- **A Kothar newer than 0.5.0.** Link Reader keeps its reads with each chat (the `chatFiles` use) and its setup finds
-  its own folder, and both arrive in a Kothar release after 0.5.0. Kothar 0.5.0 refuses to start it. It isn't in the
-  Marketplace yet for the same reason.
+- **Kothar 0.6.0 or later.** Install it from Kothar's Marketplace (**⌘⇧X**) and turn it on. Web pages work right away; for
+  videos and posts, press **Install** in **Settings → Link Reader**. Older versions of Kothar refuse to start it.
 - **To transcribe videos without captions:** a C++ compiler, to build whisper.cpp. On a Mac that's Apple's Command
   Line Tools (`xcode-select --install`). Transcription doesn't work on Windows yet, and Link Reader has so far only been tried on a Mac.
 
@@ -64,6 +63,11 @@ most reliable route, but it needs a developer key. Link Reader doesn't use it.
   A page that needs a sign-in is read only in your own Chrome, through Kothar's Browser, when you've connected it and
   left the setting on; otherwise the read says it needs a sign-in. yt-dlp runs with `--ignore-config --no-cookies`, so
   even your own yt-dlp config can't add cookies.
+- **It never reads your own computer or network.** Only public addresses are connected to: every redirect is followed
+  one step at a time and checked first (the address however it's written, and the one its name leads to). Two programs
+  follow redirects by themselves. yt-dlp is kept to the sites it knows (`--use-extractors default,-generic`), so a post
+  can't send it to another address, but a redirect made by one of those sites isn't checked. Your Chrome may load a
+  page that redirects to a private address; Link Reader then refuses to read it.
 - **It never downloads in the background.** yt-dlp and Whisper are installed only when you press **Install** on its
   page in Settings, which shows their sizes first (about 40 MB for yt-dlp, about 276 MB more for Whisper and its
   model, plus CMake for the build if the computer has none, deleted after). Every download is pinned and checked
@@ -73,7 +77,8 @@ most reliable route, but it needs a developer key. Link Reader doesn't use it.
   files: there's no Python, no onnxruntime and no telemetry, and it opens no network connections.
 - **It keeps only what the agent needs.** A video's audio is deleted as soon as it's transcribed. Each read is kept in
   the space's own folder, `chats/<space id>/link-reader/<site>-<post id>/`: `read.md` (what the agent got, uncut),
-  `read.json` and any pictures. Reading the same link again replaces it; a failed read keeps nothing.
+  `read.json` and any pictures. Reading the same link again replaces it once the
+  new read is complete. If that read fails, the copy you had stays, and the agent is told it's there and how old it is.
 
 ## Settings
 

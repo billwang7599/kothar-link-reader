@@ -1,5 +1,6 @@
 // Which site a link is on, the id a read is kept under, and refusing links that aren't public web addresses.
 import { createHash } from 'node:crypto'
+import { isPrivateHost } from './address.ts'
 import { ReadError } from './honest.ts'
 
 export type Site = 'youtube' | 'instagram' | 'tiktok' | 'x' | 'reddit' | MarketSite | 'web'
@@ -44,17 +45,6 @@ export function listingIdOf(url: URL, site: MarketSite): string | undefined {
   if (site === 'kijiji') return path.match(/^\/v-[^?#]*\/(\d{6,})\/?$/)?.[1]
   // Karrot: /articles/123 (daangn's older links), or /<country>/buy-sell/<slug-id>/ (a category is a word, an id has digits)
   return path.match(/\/articles\/(\d+)/)?.[1] ?? path.match(/^\/[a-z]{2}\/buy-sell\/(?:[^/]*-)?([a-z0-9]*\d[a-z0-9]*)\/?$/)?.[1]
-}
-
-// Private, loopback and link-local addresses: Link Reader reads the public web only.
-function isPrivateHost(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '')
-  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true
-  if (h === '::1' || h === '::' || /^f[cd][0-9a-f]{2}:/.test(h) || /^fe80:/.test(h)) return true
-  const v4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
-  if (!v4) return !h.includes('.') && !h.includes(':')
-  const [a, b] = [Number(v4[1]), Number(v4[2])]
-  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)
 }
 
 export function parseLink(input: string): URL {

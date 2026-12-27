@@ -1,6 +1,9 @@
 // Honest failures. A block page, a "please update your browser" page, a sign-in wall or an empty page is a failure with
 // a reason, never a result: an agent handed a block page as the post will describe the block page as the post.
 
+import { minuteOf } from './plain.ts'
+import type { SavedRead } from './store.ts'
+
 export type FailureKind =
   | 'blocked' // the site refused an automated reader (bot check, "you've been blocked", Cloudflare)
   | 'login' // the content needs a sign-in, which Link Reader never does
@@ -16,9 +19,11 @@ export type FailureKind =
 
 export class ReadError extends Error {
   readonly kind: FailureKind
-  constructor(kind: FailureKind, message: string) {
+  readonly saved?: SavedRead // an earlier read of the same link, still there
+  constructor(kind: FailureKind, message: string, saved?: SavedRead) {
     super(message)
     this.kind = kind
+    this.saved = saved
   }
 }
 
@@ -36,6 +41,9 @@ export const FAILURE_TITLES: Record<FailureKind, string> = {
   failed: 'Failed',
 }
 
+// Link Reader's own page, where Install is: a row of its own under Installed in Kothar's Settings.
+export const SETTINGS_PATH = 'Settings → Link Reader'
+
 // What the agent should do next, after the reason.
 export const NEXT_STEP: Partial<Record<FailureKind, string>> = {
   blocked: "Don't guess what the page says. Tell the user the site blocked automated reading, as the reason above says.",
@@ -45,7 +53,7 @@ export const NEXT_STEP: Partial<Record<FailureKind, string>> = {
   'rate-limited': 'Wait before trying this site again; retrying now makes the block last longer.',
   empty: "Don't guess what the page says.",
   'needs-browser': "Don't guess what it says. Tell the user what the reason above says, or open the link with your own browser tools if you have them.",
-  setup: "Ask the user to open Settings → Extensions → Link Reader's Options… and press Install.",
+  setup: `Ask the user to open ${SETTINGS_PATH} and press Install.`,
 }
 
 // Sign-in and challenge pages, by where a redirect ended up.
@@ -119,7 +127,7 @@ export function ytdlpProblem(stderr: string, code: number | null): ReadError {
   if (/login required|log in|sign in|use --cookies|--cookies-from-browser|age[- ]restricted|inappropriate for some users|authentication/i.test(text)) return new ReadError('login', `the post can only be seen signed in${why}`)
   if (/HTTP Error 404|not found|does not exist|video unavailable|has been removed|no longer available|this post is unavailable/i.test(text)) return new ReadError('not-found', `the post isn't there${why}`)
   if (/HTTP Error 403|forbidden|blocked/i.test(text)) return new ReadError('blocked', `the site refused the reader${why}`)
-  if (/unsupported url/i.test(text)) return new ReadError('unsupported', `yt-dlp doesn't know this kind of link${why}`)
+  if (/unsupported url|no suitable extractor/i.test(text)) return new ReadError('unsupported', `yt-dlp doesn't know this kind of link${why}`)
   if (code === null) return new ReadError('failed', `yt-dlp took too long${why}`)
   return new ReadError('failed', `yt-dlp couldn't read it${why}`)
 }
@@ -141,5 +149,6 @@ export function challengeOf(html: string): ReadError | undefined {
 
 export function failureText(url: string, error: ReadError): string {
   const next = NEXT_STEP[error.kind]
-  return [`Couldn't read ${url}`, `${FAILURE_TITLES[error.kind]}: ${error.message}.`.replace(/\.\.$/, '.'), next].filter(Boolean).join('\n')
+  const older = error.saved && `An older copy of this link, read on ${minuteOf(error.saved.readAt)}, is still saved in ${error.saved.file}. If you use it, say how old it is.`
+  return [`Couldn't read ${url}`, `${FAILURE_TITLES[error.kind]}: ${error.message}.`.replace(/\.\.$/, '.'), next, older].filter(Boolean).join('\n')
 }
