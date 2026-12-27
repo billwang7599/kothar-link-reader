@@ -71,7 +71,8 @@ most reliable route, but it needs a developer key. Link Reader doesn't use it.
 - **It never downloads in the background.** yt-dlp and Whisper are installed only when you press **Install** on its
   page in Settings, which shows their sizes first (about 40 MB for yt-dlp, about 276 MB more for Whisper and its
   model, plus CMake for the build if the computer has none, deleted after). Every download is pinned and checked
-  against its SHA-256. **Update yt-dlp** and **Remove programs** are there too.
+  against its SHA-256. **Update yt-dlp** and **Remove programs** are there too; Update asks GitHub for yt-dlp's latest
+  version when you press it, and downloads nothing if you have it.
 - **It sends nothing anywhere except the site being read** (or, through Browser, your own Chrome). No service sits in between: no Jina, no Exa, no API keys.
   Transcribing runs [whisper.cpp](https://github.com/ggml-org/whisper.cpp)'s `whisper-cli`, which only reads local
   files: there's no Python, no onnxruntime and no telemetry, and it opens no network connections.
@@ -100,7 +101,7 @@ Two switches:
 | `setup` | Installing yt-dlp, and building Whisper and downloading its model, when you press Install. |
 | `settings` | The two switches, and the folder, disk use, Update and Remove on its page. |
 | `run` | Running yt-dlp, Whisper and the audio converter (`afconvert` on a Mac, else `ffmpeg`), and `tar`, CMake and the compiler while installing. |
-| `network` | Fetching the page or post being read, its pictures and captions, and the install's downloads. |
+| `network` | Fetching the page or post being read, its pictures and captions, the install's downloads, and yt-dlp's latest version when you press Update. |
 | `files` | Saving pictures and transcripts, and deleting the audio. |
 | `readChats` | Finding the space a chat belongs to (`host.space`), so a subagent's reads stay with its space. |
 | `chatFiles` | The space's own folder (`host.chatStorage`), where reads are kept. |

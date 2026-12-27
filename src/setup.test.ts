@@ -3,8 +3,10 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { ExtensionContext, ExtensionRun } from '@kothar/extension-api'
-import { checksumOf, cmakeConfigure, createSetup, setupDescription } from './setup.ts'
+import type { ExtensionContext, ExtensionHost, ExtensionRun } from '@kothar/extension-api'
+import { createLinkReader } from './index.ts'
+import { createPublicFetch, type Fetch } from './public-fetch.ts'
+import { checksumOf, cmakeConfigure, createSetup, setupDescription, updateYtdlp, YTDLP_LATEST } from './setup.ts'
 import { MODEL, pathsOf, PINS, VAD, WHISPER_CPP, ytdlpAsset, type Pins, type Platform } from './tools.ts'
 
 const dirs: string[] = []
@@ -92,7 +94,6 @@ describe('setup', () => {
   it("finds Link Reader's folder from the context Kothar hands it, with no onStart", async () => {
     const root = mkdtempSync(join(tmpdir(), 'lr-setup-'))
     dirs.push(root)
-    const { createLinkReader } = await import('./index.ts')
     const extension = createLinkReader({ fetch: fetchOf({}, []) })
     expect(extension.onStart).toBeUndefined()
     expect(await extension.setup!.check(run, { transcribe: false }, contextOf(root))).toEqual({ ready: false, message: "yt-dlp isn't installed" })
@@ -102,6 +103,111 @@ describe('setup', () => {
     expect(checksumOf(`${'a'.repeat(64)}  yt-dlp\n${'b'.repeat(64)} *yt-dlp_macos\n`, 'yt-dlp_macos')).toBe('b'.repeat(64))
     expect(ytdlpAsset({ os: 'darwin', arch: 'arm64' })).toBe('yt-dlp_macos')
     expect(ytdlpAsset({ os: 'linux', arch: 'arm64' })).toBe('yt-dlp_linux_aarch64')
+  })
+})
+
+describe('Update yt-dlp', () => {
+  const base = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download'
+  const DOWNLOADS = [`${base}/SHA2-256SUMS`, `${base}/yt-dlp_linux`]
+  const NEW = Buffer.from('#!/bin/sh\necho 2027.01.01\n')
+  const release = { [DOWNLOADS[0]!]: `${sha(NEW)}  yt-dlp_linux\n`, [DOWNLOADS[1]!]: NEW }
+  const latest = (tag: unknown) => ({ [YTDLP_LATEST]: JSON.stringify({ tag_name: tag }) })
+
+  // yt-dlp 2026.12.12 installed; a copy's version is whatever its file says.
+  function installed() {
+    const root = mkdtempSync(join(tmpdir(), 'lr-update-'))
+    dirs.push(root)
+    const paths = pathsOf(root, LINUX)
+    mkdirSync(paths.bin, { recursive: true })
+    writeFileSync(paths.ytdlp, BINARY)
+    const runs: ExtensionRun = async (command, args) =>
+      args[0] === '--version' ? { code: 0, stdout: `${/echo (\S+)/.exec(readFileSync(command, 'utf8'))![1]}\n`, stderr: '' } : { code: 0, stdout: '', stderr: '' }
+    return { root, paths, runs }
+  }
+
+  it('downloads nothing when the installed copy is the latest release', async () => {
+    const { root, paths, runs } = installed()
+    const seen: string[] = []
+    expect(await updateYtdlp(root, fetchOf({ ...release, ...latest('2026.12.12') }, seen), runs, LINUX)).toEqual({ version: '2026.12.12', updated: false })
+    expect(seen).toEqual([YTDLP_LATEST])
+    expect(readFileSync(paths.ytdlp)).toEqual(BINARY)
+  })
+
+  it('downloads a newer release', async () => {
+    const { root, paths, runs } = installed()
+    const seen: string[] = []
+    expect(await updateYtdlp(root, fetchOf({ ...release, ...latest('2027.01.01') }, seen), runs, LINUX)).toEqual({ version: '2027.01.01', updated: true })
+    expect(seen).toEqual([YTDLP_LATEST, ...DOWNLOADS])
+    expect(readFileSync(paths.ytdlp)).toEqual(NEW)
+  })
+
+  const answers: [string, () => Promise<Response>][] = [
+    ['is rate-limited', async () => new Response('{"message":"API rate limit exceeded"}', { status: 403 })],
+    ['fails', async () => Promise.reject(new TypeError('fetch failed'))],
+    ["isn't JSON", async () => new Response('<html>')],
+    ['is null', async () => new Response('null')],
+    ['names no version', async () => new Response('{"tag_name":7}')],
+  ]
+  it.each(answers)('downloads as before when the version lookup %s', async (_, answer) => {
+    const { root, paths, runs } = installed()
+    const seen: string[] = []
+    const downloads = fetchOf(release, seen)
+    const fetchImpl: Fetch = (url) => (url === YTDLP_LATEST ? answer() : downloads(url))
+    expect(await updateYtdlp(root, fetchImpl, runs, LINUX)).toEqual({ version: '2027.01.01', updated: true })
+    expect(seen).toEqual(DOWNLOADS)
+    expect(readFileSync(paths.ytdlp)).toEqual(NEW)
+  })
+
+  it("replaces a copy that doesn't start, without asking for the latest version", async () => {
+    const { root, paths, runs } = installed()
+    writeFileSync(paths.ytdlp, 'broken')
+    const seen: string[] = []
+    const broken: ExtensionRun = async (command, args) =>
+      command === paths.ytdlp && readFileSync(command, 'utf8') === 'broken' ? Promise.reject(new Error('spawn ENOEXEC')) : runs(command, args)
+    expect(await updateYtdlp(root, fetchOf(release, seen), broken, LINUX)).toEqual({ version: '2027.01.01', updated: true })
+    expect(seen).toEqual(DOWNLOADS)
+  })
+
+  it("keeps the installed copy when the download doesn't match its checksum or fails", async () => {
+    const { root, paths, runs } = installed()
+    const tampered = { ...release, ...latest('2027.01.01'), [DOWNLOADS[1]!]: Buffer.from('tampered') }
+    await expect(updateYtdlp(root, fetchOf(tampered, []), runs, LINUX)).rejects.toThrow(/checksum/)
+    await expect(updateYtdlp(root, fetchOf(latest('2027.01.01'), []), runs, LINUX)).rejects.toThrow(/answered 404/)
+    expect(readFileSync(paths.ytdlp)).toEqual(BINARY)
+    expect(readdirSync(paths.bin)).toEqual(['yt-dlp'])
+  })
+
+  it('asks through the public-only fetch, with the user-agent GitHub requires', async () => {
+    const { root, runs } = installed()
+    const asked: { url: string; agent?: string }[] = []
+    const fetchImpl = createPublicFetch({
+      resolve: async () => [{ address: '140.82.112.5', family: 4 }],
+      ask: async ({ url, headers }) => {
+        asked.push({ url: url.href, agent: headers['user-agent'] })
+        return new Response('{"tag_name":"2026.12.12"}')
+      },
+    })
+    expect((await updateYtdlp(root, fetchImpl, runs, LINUX)).updated).toBe(false)
+    expect(asked).toEqual([{ url: YTDLP_LATEST, agent: 'link-reader' }])
+  })
+
+  it('only the button asks GitHub, and it says when there was nothing to do', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'lr-update-'))
+    dirs.push(root)
+    const paths = pathsOf(root)
+    mkdirSync(paths.bin, { recursive: true })
+    writeFileSync(paths.ytdlp, BINARY)
+    const seen: string[] = []
+    const notes: string[] = []
+    const extension = createLinkReader({ fetch: fetchOf(latest('2026.12.12'), seen) })
+    const host = { storage: { dir: root }, run, notify: ({ title }: { title: string }) => notes.push(title), refresh: () => {} } as unknown as ExtensionHost
+    const context = { values: {}, host } as unknown as ExtensionContext
+    await extension.setup!.check(run, { transcribe: false }, context)
+    await extension.settingsView!.render(context)
+    expect(seen).toEqual([])
+    await extension.settingsView!.onAction!({ name: 'update' }, context)
+    expect(seen).toEqual([YTDLP_LATEST])
+    expect(notes).toEqual(['yt-dlp 2026.12.12 is already the latest'])
   })
 })
 

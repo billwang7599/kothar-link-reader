@@ -10,8 +10,9 @@
 // - setup: installs yt-dlp, and Whisper with its model when transcription is on, only when the user presses Install.
 // - run: runs yt-dlp, Whisper (whisper.cpp's whisper-cli) and afconvert or ffmpeg to decode a video's audio; and, during
 //   the install, tar, CMake and the computer's compiler to build whisper-cli.
-// - network: fetches the page or post being read, its pictures and captions, and the install's downloads. Nothing
-//   else: no services in between, no background calls.
+// - network: fetches the page or post being read, its pictures and captions, the install's downloads, and yt-dlp's
+//   latest version from GitHub when the user presses Update yt-dlp. Nothing else: no services in between, no
+//   background calls.
 // - files: saves pictures and transcripts (binary files host.storage can't write), and deletes the audio after.
 // - readChats: host.space, to find the space a chat belongs to.
 // - chatFiles: host.chatStorage, the space's own folder, where reads are kept.
@@ -93,7 +94,7 @@ export function createLinkReader(deps: { fetch: Fetch } = { fetch: publicFetch }
             {
               type: 'row',
               children: [
-                ...(installed ? [{ type: 'button' as const, label: 'Update yt-dlp', action: { name: 'update' }, hint: 'Downloads its latest release. Sites change often and yt-dlp follows them.' }] : []),
+                ...(installed ? [{ type: 'button' as const, label: 'Update yt-dlp', action: { name: 'update' }, hint: 'Downloads its latest release, unless you have it. Sites change often and yt-dlp follows them.' }] : []),
                 ...(used
                   ? [
                       {
@@ -112,8 +113,9 @@ export function createLinkReader(deps: { fetch: Fetch } = { fetch: publicFetch }
       async onAction(action, { host }) {
         const paths = pathsOf(host.storage.dir)
         if (action.name === 'update') {
-          const version = await updateYtdlp(paths.root, deps.fetch, host.run)
-          host.notify({ title: version ? `yt-dlp is now ${version}` : 'yt-dlp was updated' })
+          const { version, updated } = await updateYtdlp(paths.root, deps.fetch, host.run)
+          if (updated) host.notify({ title: version ? `yt-dlp is now ${version}` : 'yt-dlp was updated' })
+          else host.notify({ title: `yt-dlp ${version} is already the latest` })
         }
         if (action.name === 'remove') for (const part of ['bin', 'whisper', 'cache']) rmSync(join(paths.root, part), { recursive: true, force: true })
         host.refresh()
