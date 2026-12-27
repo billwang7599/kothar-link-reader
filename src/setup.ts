@@ -6,7 +6,7 @@ import { chmodSync, copyFileSync, createWriteStream, existsSync, mkdirSync, mkdt
 import { dirname, join } from 'node:path'
 import type { ExtensionRun, ExtensionSetup, ExtensionValues } from '@kothar/extension-api'
 import { megabytes } from './plain.ts'
-import type { Fetch } from './public-fetch.ts'
+import type { Fetch, FetchInit } from './public-fetch.ts'
 import {
   legacyWhisper,
   pathsOf,
@@ -104,9 +104,12 @@ export function checksumOf(sums: string, name: string): string | undefined {
   return undefined
 }
 
-async function text(fetchImpl: Fetch, url: string): Promise<string> {
-  const response = await fetchImpl(url)
-  if (!response.ok) throw new Error(`${url} answered ${response.status}`)
+async function text(fetchImpl: Fetch, url: string, init?: FetchInit): Promise<string> {
+  const response = await fetchImpl(url, init)
+  if (!response.ok) {
+    await response.body?.cancel()
+    throw new Error(`${url} answered ${response.status}`)
+  }
   return response.text()
 }
 
@@ -284,9 +287,27 @@ export function createSetup(fetchImpl: () => Fetch, platform: Platform = { os: p
   }
 }
 
-// Updates yt-dlp to its latest release, when the user asks (sites change and yt-dlp follows them).
-export async function updateYtdlp(root: string, fetchImpl: Fetch, run: ExtensionRun, platform: Platform = { os: process.platform, arch: process.arch }) {
+export const YTDLP_LATEST = 'https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest'
+
+// The latest release's version (its tag, 2026.12.12), or undefined when GitHub doesn't say, whatever the reason.
+async function latestYtdlpVersion(fetchImpl: Fetch): Promise<string | undefined> {
+  try {
+    // GitHub's API refuses a request with no user-agent.
+    const headers = { 'user-agent': 'link-reader', accept: 'application/vnd.github+json' }
+    const { tag_name: tag } = JSON.parse(await text(fetchImpl, YTDLP_LATEST, { headers, signal: AbortSignal.timeout(10_000) }))
+    return typeof tag === 'string' ? tag.trim() : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// Updates yt-dlp to its latest release, only when the user asks (sites change and yt-dlp follows them). Downloads
+// nothing if the installed copy is that release. A copy that doesn't run, or a latest version GitHub won't tell, means
+// downloading it anyway.
+export async function updateYtdlp(root: string, fetchImpl: Fetch, run: ExtensionRun, platform: Platform = { os: process.platform, arch: process.arch }): Promise<{ version?: string; updated: boolean }> {
   const paths = pathsOf(root, platform)
+  const installed = await ytdlpVersion((...call) => tryRun(run, ...call), paths)
+  if (installed && installed === (await latestYtdlpVersion(fetchImpl))) return { version: installed, updated: false }
   await installYtdlp(paths, platform, fetchImpl, run, () => {}, [0, 1])
-  return ytdlpVersion(run, paths)
+  return { version: await ytdlpVersion(run, paths), updated: true }
 }
