@@ -34,11 +34,17 @@ const contextOf = (dir: string) => ({ values: {}, host: { storage: { dir } } }) 
 const run: ExtensionRun = async (command, args) => (args[0] === '--version' ? { code: 0, stdout: '2026.12.12\n', stderr: '' } : { code: 0, stdout: '', stderr: '' })
 
 describe('setup', () => {
-  it('says what Install downloads, with sizes, before anything is downloaded', () => {
-    expect(setupDescription({ transcribe: true })).toMatch(/yt-dlp \(about 40 MB\).*Whisper's source \(about 10 MB\).*builds it on this computer.*Command Line Tools.*model \(about 265 MB\).*About 316 MB in all, plus CMake \(about 93 MB, deleted after the build\)/)
-    expect(setupDescription({ transcribe: true })).not.toMatch(/Python/)
-    expect(setupDescription({ transcribe: false })).toMatch(/yt-dlp \(about 40 MB\)/)
-    expect(setupDescription({ transcribe: false })).not.toMatch(/Whisper/)
+  it('says in a few short sentences what Install downloads and needs, before anything is downloaded', () => {
+    const on = setupDescription({ transcribe: true })
+    for (const part of ['yt-dlp', 'Whisper', 'About 316 MB', 'Command Line Tools', 'Web pages need nothing installed']) expect(on).toContain(part)
+    expect(on.length).toBeLessThan(260)
+    const off = setupDescription({ transcribe: false })
+    expect(off).toContain('yt-dlp, about 40 MB')
+    expect(off).not.toContain('Whisper')
+  })
+
+  it('links to its guide', () => {
+    expect(createLinkReader().docs).toMatch(/^https:\/\//)
   })
 
   it('checking downloads nothing and reports what is missing', async () => {

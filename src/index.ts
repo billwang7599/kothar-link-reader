@@ -60,6 +60,7 @@ export function createLinkReader(deps: { fetch: Fetch } = { fetch: publicFetch }
     name: 'Link Reader',
     description:
       'Gives agents one tool to read a link: web pages, video and social posts, and Facebook Marketplace, Karrot, Kijiji and eBay listings. Pages that need a sign-in are read in your Chrome via Browser.',
+    docs: 'https://github.com/billwang7599/kothar-link-reader#readme',
     enabledByDefault: false,
     settings: [
       {
