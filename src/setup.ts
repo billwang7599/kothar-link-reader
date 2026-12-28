@@ -29,11 +29,9 @@ type Report = (update: { text?: string; progress?: number }) => void
 export const transcribeOn = (values: ExtensionValues) => values.transcribe !== false
 
 export function setupDescription(values: ExtensionValues): string {
-  const base = `Install downloads yt-dlp (about ${SIZES.ytdlp} MB), which reads videos and posts.`
-  const whisper = SIZES.source + SIZES.model + SIZES.vad
-  return transcribeOn(values)
-    ? `${base} With transcription on, it also downloads Whisper's source (about ${SIZES.source} MB) and builds it on this computer, which takes about a minute and needs a C++ compiler (on a Mac, Apple's Command Line Tools), then its small speech model (about ${SIZES.model} MB), so videos without captions are turned into text on this computer. About ${SIZES.ytdlp + whisper} MB in all, plus CMake (about ${SIZES.cmake} MB, deleted after the build) if this computer has none. Web pages need none of it.`
-    : `${base} Web pages need nothing installed.`
+  if (!transcribeOn(values)) return `For videos and posts: yt-dlp, about ${SIZES.ytdlp} MB. Web pages need nothing installed.`
+  const all = SIZES.ytdlp + SIZES.source + SIZES.model + SIZES.vad
+  return `For videos and posts: yt-dlp, and Whisper to turn speech into text on this computer. About ${all} MB, and a minute to build, which needs a C++ compiler (on a Mac, Apple's Command Line Tools). Web pages need nothing installed.`
 }
 
 // Downloads url to file, with its size in the progress text. Between chunks it makes a no-op run, which rejects once the
