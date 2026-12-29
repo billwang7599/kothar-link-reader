@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto'
 import { availableParallelism } from 'node:os'
 import { chmodSync, copyFileSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import type { ExtensionRun, ExtensionSetup, ExtensionValues } from '@kothar/extension-api'
 import { megabytes } from './plain.ts'
 import type { Fetch, FetchInit } from './public-fetch.ts'
@@ -28,10 +28,16 @@ type Report = (update: { text?: string; progress?: number }) => void
 
 export const transcribeOn = (values: ExtensionValues) => values.transcribe !== false
 
+// Everything Install downloads, to the nearest 5 MB: yt-dlp's builds differ by a few MB from one computer to another.
+const WITH_WHISPER = Math.round((SIZES.ytdlp + SIZES.source + SIZES.model + SIZES.vad) / 5) * 5
+
+// The few words Kothar puts after "needs", in its question and on its card in the Inbox.
+export const setupSummary = (values: ExtensionValues) =>
+  transcribeOn(values) ? `yt-dlp, Whisper and its speech model, about ${WITH_WHISPER} MB` : `yt-dlp, about ${SIZES.ytdlp} MB`
+
 export function setupDescription(values: ExtensionValues): string {
   if (!transcribeOn(values)) return `For videos and posts: yt-dlp, about ${SIZES.ytdlp} MB. Web pages need nothing installed.`
-  const all = SIZES.ytdlp + SIZES.source + SIZES.model + SIZES.vad
-  return `For videos and posts: yt-dlp, and Whisper to turn speech into text on this computer. About ${all} MB, and a minute to build, which needs a C++ compiler (on a Mac, Apple's Command Line Tools). Web pages need nothing installed.`
+  return `For videos and posts: yt-dlp, and Whisper to turn speech into text on this computer. About ${WITH_WHISPER} MB, and a minute to build, which needs a C++ compiler (on a Mac, Apple's Command Line Tools). Web pages need nothing installed.`
 }
 
 // Downloads url to file, with its size in the progress text. Between chunks it makes a no-op run, which rejects once the
@@ -51,6 +57,9 @@ export async function download(
   mkdirSync(dirname(file), { recursive: true })
   const part = `${file}.part`
   const out = createWriteStream(part)
+  // A full disk, say. Listened for from the start: an error nobody listens for would end Kothar.
+  const broken = new Promise<never>((_, reject) => out.once('error', reject))
+  broken.catch(() => {})
   const hash = createHash('sha256')
   let bytes = 0
   let checked = 0
@@ -58,7 +67,7 @@ export async function download(
     for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
       hash.update(chunk)
       bytes += chunk.length
-      if (!out.write(chunk)) await new Promise((resolve) => out.once('drain', resolve))
+      if (!out.write(chunk)) await Promise.race([broken, new Promise((resolve) => out.once('drain', resolve))])
       if (bytes - checked > 8e6) {
         checked = bytes
         await cancelPoint(run)
@@ -66,7 +75,10 @@ export async function download(
         report({ text: `Downloading ${label}: ${megabytes(bytes)}${total ? ` of ${megabytes(total)}` : ''}`, progress: span[0] + (span[1] - span[0]) * share })
       }
     }
-    await new Promise<void>((resolve, reject) => out.end((error?: Error | null) => (error ? reject(error) : resolve())))
+    // Closed, not only written: Linux won't run a file that's still open for writing.
+    const closed = new Promise((resolve) => out.once('close', resolve))
+    out.end()
+    await Promise.race([broken, closed])
   } catch (error) {
     out.destroy()
     rmSync(part, { force: true })
@@ -111,23 +123,30 @@ async function text(fetchImpl: Fetch, url: string, init?: FetchInit): Promise<st
   return response.text()
 }
 
-async function installYtdlp(paths: Paths, platform: Platform, fetchImpl: Fetch, run: ExtensionRun, report: Report, span: [number, number]) {
+// Puts yt-dlp's latest release in place, over any copy that's there, and gives its version. The new copy is downloaded,
+// checked and run in a folder of its own first, so until then, and if any of it fails or is cancelled, a copy that was
+// there stays as it was and keeps working.
+async function installYtdlp(paths: Paths, platform: Platform, fetchImpl: Fetch, run: ExtensionRun, report: Report, span: [number, number]): Promise<string> {
   const asset = ytdlpAsset(platform)
   if (!asset) throw new Error(`yt-dlp has no build for ${platform.os} on ${platform.arch}`)
   const base = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download'
   report({ text: 'Downloading yt-dlp…', progress: span[0] })
   const expected = checksumOf(await text(fetchImpl, `${base}/SHA2-256SUMS`), asset)
   if (!expected) throw new Error(`yt-dlp's release lists no checksum for ${asset}`)
-  const file = `${paths.ytdlp}.new`
-  const got = await download(fetchImpl, `${base}/${asset}`, file, run, report, 'yt-dlp', span)
-  if (got.sha256 !== expected) {
-    rmSync(file, { force: true })
-    throw new Error("yt-dlp's download doesn't match its published checksum, so it wasn't installed")
+  mkdirSync(paths.bin, { recursive: true })
+  const tmp = mkdtempSync(join(paths.root, '.yt-dlp-'))
+  try {
+    const file = join(tmp, basename(paths.ytdlp))
+    const got = await download(fetchImpl, `${base}/${asset}`, file, run, report, 'yt-dlp', span)
+    if (got.sha256 !== expected) throw new Error("yt-dlp's download doesn't match its published checksum, so it wasn't installed")
+    chmodSync(file, 0o755)
+    const { code, stdout, stderr } = await run(file, ['--version'], { timeoutMs: 60_000 })
+    if (code !== 0) throw new Error(`yt-dlp was downloaded but doesn't run: ${stderr.trim().slice(0, 300)}`)
+    renameSync(file, paths.ytdlp)
+    return stdout.trim()
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
   }
-  chmodSync(file, 0o755)
-  renameSync(file, paths.ytdlp)
-  const { code, stderr } = await run(paths.ytdlp, ['--version'], { timeoutMs: 60_000 })
-  if (code !== 0) throw new Error(`yt-dlp was downloaded but doesn't run: ${stderr.trim().slice(0, 300)}`)
 }
 
 // Runs a program, treating "not found" (a rejection or no exit code) like any failure.
@@ -255,10 +274,15 @@ export async function ytdlpVersion(run: ExtensionRun, paths: Paths): Promise<str
   return code === 0 ? stdout.trim() : undefined
 }
 
-// Both get Link Reader's folder from the context Kothar hands a setup (host.storage.dir), so nothing has to learn it first.
-export function createSetup(fetchImpl: () => Fetch, platform: Platform = { os: process.platform, arch: process.arch }, pins: Pins = PINS): ExtensionSetup {
+// summary and update are read by Kothar after 0.6.2; older ones ignore them. Named here because .kothar-ref's
+// ExtensionSetup may not have them yet.
+type LinkReaderSetup = ExtensionSetup & { summary: (values: ExtensionValues) => string; update: ExtensionSetup['install'] }
+
+// All get Link Reader's folder from the context Kothar hands a setup (host.storage.dir), so nothing has to learn it first.
+export function createSetup(fetchImpl: () => Fetch, platform: Platform = { os: process.platform, arch: process.arch }, pins: Pins = PINS): LinkReaderSetup {
   return {
     description: setupDescription,
+    summary: setupSummary,
     async check(run, values, { host }) {
       const paths = pathsOf(host.storage.dir, platform)
       const version = await ytdlpVersion(run, paths)
@@ -282,6 +306,13 @@ export function createSetup(fetchImpl: () => Fetch, platform: Platform = { os: p
       if (whisper) await installWhisper(paths, platform, pins, fetchImpl(), run, report, [split, 1])
       report({ text: 'Installed', progress: 1 })
     },
+    // Update on the card that says yt-dlp may be out of date. install skips a yt-dlp that's there; Whisper is pinned,
+    // so it has nothing newer.
+    async update(run, report, _values, { host }) {
+      report({ text: 'Looking for a newer yt-dlp…', progress: 0 })
+      const { updated } = await updateYtdlp(host.storage.dir, fetchImpl(), run, platform, report)
+      report({ text: updated ? 'Updated' : 'yt-dlp is already the latest', progress: 1 })
+    },
   }
 }
 
@@ -302,10 +333,9 @@ async function latestYtdlpVersion(fetchImpl: Fetch): Promise<string | undefined>
 // Updates yt-dlp to its latest release, only when the user asks (sites change and yt-dlp follows them). Downloads
 // nothing if the installed copy is that release. A copy that doesn't run, or a latest version GitHub won't tell, means
 // downloading it anyway.
-export async function updateYtdlp(root: string, fetchImpl: Fetch, run: ExtensionRun, platform: Platform = { os: process.platform, arch: process.arch }): Promise<{ version?: string; updated: boolean }> {
+export async function updateYtdlp(root: string, fetchImpl: Fetch, run: ExtensionRun, platform: Platform = { os: process.platform, arch: process.arch }, report: Report = () => {}): Promise<{ version?: string; updated: boolean }> {
   const paths = pathsOf(root, platform)
   const installed = await ytdlpVersion((...call) => tryRun(run, ...call), paths)
   if (installed && installed === (await latestYtdlpVersion(fetchImpl))) return { version: installed, updated: false }
-  await installYtdlp(paths, platform, fetchImpl, run, () => {}, [0, 1])
-  return { version: await ytdlpVersion(run, paths), updated: true }
+  return { version: await installYtdlp(paths, platform, fetchImpl, run, report, [0, 1]), updated: true }
 }

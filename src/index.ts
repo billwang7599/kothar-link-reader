@@ -7,11 +7,12 @@
 //   browser_tabs) for a page that needs a sign-in, as the chat's agent would.
 // - settings: two switches, Transcribe videos without captions and Use Browser for pages that need sign-in, and the
 //   page in Settings showing where its programs are.
-// - setup: installs yt-dlp, and Whisper with its model when transcription is on, only when the user presses Install.
+// - setup: installs yt-dlp, and Whisper with its model when transcription is on, only when the user presses Install,
+//   Download or Update; and host.setupNeeded, which tells the user when a read failed for want of one of them.
 // - run: runs yt-dlp, Whisper (whisper.cpp's whisper-cli) and afconvert or ffmpeg to decode a video's audio; and, during
 //   the install, tar, CMake and the computer's compiler to build whisper-cli.
 // - network: fetches the page or post being read, its pictures and captions, the install's downloads, and yt-dlp's
-//   latest version from GitHub when the user presses Update yt-dlp. Nothing else: no services in between, no
+//   latest version from GitHub when the user presses Update. Nothing else: no services in between, no
 //   background calls.
 // - files: saves pictures and transcripts (binary files host.storage can't write), and deletes the audio after.
 // - readChats: host.space, to find the space a chat belongs to.
@@ -20,12 +21,13 @@ import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ChatSummary, Extension, ExtensionHost, McpToolResult } from '@kothar/extension-api'
 import { formatPost } from './format.ts'
-import { failureText, ReadError } from './honest.ts'
+import { failureText, ReadError, type Needs } from './honest.ts'
 import { megabytes } from './plain.ts'
 import { isPublicSite, publicFetch, type Fetch } from './public-fetch.ts'
 import { readLink, sizeOf, type Post } from './reader.ts'
 import { createSetup, transcribeOn, updateYtdlp } from './setup.ts'
 import { SETTING_LABEL } from './market.ts'
+import { parseLink, SITE_NAMES, siteOf } from './sites.ts'
 import { pathsOf } from './tools.ts'
 
 export const ID = 'link-reader'
@@ -52,6 +54,29 @@ export function toolResult(post: Post, dir: string): McpToolResult {
   })
   const more = post.pictures.length > INLINE_PICTURES ? `\n\nThe first ${INLINE_PICTURES} pictures are shown below; open the rest from their paths.` : ''
   return { content: [{ type: 'text', text: reply + more }, ...pictures] }
+}
+
+// host.setupNeeded came after Kothar 0.6.2, so .kothar-ref's ExtensionHost may not have it yet, and a user's may not either.
+type SetupProblem = { reason: 'missing'; message: string } | { reason: 'outdated'; name: string; message: string }
+type NewerHost = ExtensionHost & { setupNeeded?(problem: SetupProblem): void }
+
+// What the user hears of a read that went without a program. Never which link it was, nor its title.
+function problemOf(needs: Needs, url: string): SetupProblem {
+  const site = siteOf(parseLink(url))
+  const what = `${site === 'youtube' ? 'a video' : 'a post'} on ${SITE_NAMES[site]}`
+  if (needs === 'whisper') return { reason: 'missing', message: 'An agent tried to read a video without captions.' }
+  if (needs === 'yt-dlp') return { reason: 'missing', message: `An agent tried to read ${what}.` }
+  return { reason: 'outdated', name: 'yt-dlp', message: `An agent couldn't read ${what}.` }
+}
+
+// Tells Kothar, which decides whether to show the user. A Kothar that refuses doesn't cost the agent its answer.
+function tellUser(host: NewerHost, needs: Needs | undefined, url: string) {
+  if (!needs) return
+  try {
+    host.setupNeeded?.(problemOf(needs, url))
+  } catch (error) {
+    console.error("Link Reader couldn't tell Kothar what it needs:", error)
+  }
 }
 
 export function createLinkReader(deps: { fetch: Fetch } = { fetch: publicFetch }): Extension {
@@ -140,6 +165,7 @@ export function createLinkReader(deps: { fetch: Fetch } = { fetch: publicFetch }
         async run(input, { caller, values, host }) {
           const url = String(input.url ?? '')
           const dir = readsDir(host, caller)
+          const inbox = typeof (host as NewerHost).setupNeeded === 'function'
           try {
             const post = await readLink(
               url,
@@ -151,6 +177,7 @@ export function createLinkReader(deps: { fetch: Fetch } = { fetch: publicFetch }
                 dir,
                 transcribeOn: transcribeOn(values),
                 node: await nodeFor(host),
+                inbox,
                 browser: {
                   on: values.useBrowser !== false,
                   connected: () => {
@@ -165,10 +192,12 @@ export function createLinkReader(deps: { fetch: Fetch } = { fetch: publicFetch }
                 },
               },
             )
+            tellUser(host, post.needs, url)
             return toolResult(post, join(dir, post.id))
           } catch (error) {
             const failure = error instanceof ReadError ? error : new ReadError('failed', (error as Error).message)
-            return { content: [{ type: 'text', text: failureText(url, failure) }], isError: true }
+            tellUser(host, failure.needs, url)
+            return { content: [{ type: 'text', text: failureText(url, failure, { inbox }) }], isError: true }
           }
         },
       },

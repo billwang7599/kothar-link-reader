@@ -6,7 +6,7 @@ import { availableParallelism } from 'node:os'
 import { basename, join } from 'node:path'
 import type { ExtensionRun } from '@kothar/extension-api'
 import { captionText, pickTrack, type Tracks } from './captions.ts'
-import { pageProblem, ReadError, SETTINGS_PATH, ytdlpProblem } from './honest.ts'
+import { INBOX_DOWNLOAD, pageProblem, ReadError, SETTINGS_PATH, soundlessProblem, ytdlpProblem, type Needs } from './honest.ts'
 import { instagramCode, isMarket, parseLink, readIdOf, siteOf, type Site } from './sites.ts'
 import type { BrowserRoute } from './browser.ts'
 import type { Listing } from './extract.ts'
@@ -43,6 +43,7 @@ export type Post = {
   listings?: Listing[] // a marketplace search page's listings
   pictures: string[] // absolute paths, in the read's folder
   notes: string[] // what's missing and why, in plain words
+  needs?: Needs // what of Link Reader's own the missing part needed, for the user to hear of; not kept with the read
 }
 
 export type ReadOptions = { transcribe: boolean; pictures: boolean }
@@ -56,6 +57,7 @@ export type Deps = {
   node?: string // a Node binary yt-dlp may use for YouTube's player code
   os?: NodeJS.Platform // which way audio is decoded: macOS's own afconvert, else ffmpeg
   now?: () => Date
+  inbox?: boolean // this Kothar shows the user a card with a Download button for a program that's missing
   browser?: BrowserRoute // reading in the user's Chrome when a plain read can't; none in a test that doesn't give one
 }
 
@@ -97,12 +99,13 @@ export function ytdlpArgs(deps: Pick<Deps, 'paths' | 'node'>, site: Site, extra:
 
 type Info = Record<string, unknown>
 
-export async function ytdlpInfo(deps: Deps, site: Site, url: string): Promise<Info> {
-  if (!existsSync(deps.paths.ytdlp)) throw new ReadError('setup', `yt-dlp isn't installed yet (${SETTINGS_PATH} → Install), so videos and posts can't be read (web pages can)`)
+// A post's details, and everything yt-dlp said beside them.
+export async function ytdlpInfo(deps: Deps, site: Site, url: string): Promise<{ info: Info; said: string }> {
+  if (!existsSync(deps.paths.ytdlp)) throw new ReadError('setup', `yt-dlp isn't installed yet (${SETTINGS_PATH} → Install), so videos and posts can't be read (web pages can)`, { needs: 'yt-dlp' })
   const { code, stdout, stderr } = await deps.run(deps.paths.ytdlp, ytdlpArgs(deps, site, ['-J', '--ignore-no-formats-error', url]), { timeoutMs: YTDLP_TIMEOUT_MS })
   if (code !== 0 || !stdout.trim().startsWith('{')) throw ytdlpProblem(stderr, code)
   try {
-    return JSON.parse(stdout) as Info
+    return { info: JSON.parse(stdout) as Info, said: stderr }
   } catch {
     throw new ReadError('failed', "yt-dlp's answer wasn't readable")
   }
@@ -110,14 +113,14 @@ export async function ytdlpInfo(deps: Deps, site: Site, url: string): Promise<In
 
 // The details, and the address they were found at. Some links a site hands out (instagram.com/share/…, instagr.am,
 // m.tiktok.com) only redirect to the post, and yt-dlp's site readers don't know them, so those redirects are followed here.
-async function findPost(deps: Deps, site: Site, url: string): Promise<{ info: Info; address: string }> {
+async function findPost(deps: Deps, site: Site, url: string): Promise<{ info: Info; said: string; address: string }> {
   try {
-    return { info: await ytdlpInfo(deps, site, url), address: url }
+    return { ...(await ytdlpInfo(deps, site, url)), address: url }
   } catch (error) {
     if (!(error instanceof ReadError) || error.kind !== 'unsupported') throw error
     const { finalUrl } = await fetchPage(deps.fetch, url, undefined, NAVIGATION_HEADERS).catch(() => ({ finalUrl: url }))
     if (finalUrl === url || siteOf(new URL(finalUrl)) !== site) throw error
-    return { info: await ytdlpInfo(deps, site, finalUrl), address: finalUrl }
+    return { ...(await ytdlpInfo(deps, site, finalUrl)), address: finalUrl }
   }
 }
 
@@ -262,19 +265,29 @@ async function transcribe(deps: Deps, url: string, site: Site, readDir: string, 
   }
 }
 
-async function transcriptFor(deps: Deps, options: ReadOptions, info: Info, post: Post, url: string, readDir: string, item?: number) {
+// A note for a part of the post that's missing because a program is, and where the user gets it.
+function noteMissing(deps: Deps, post: Post, needs: Needs | undefined, note: string) {
+  post.needs = needs
+  post.notes.push(needs && needs !== 'newer yt-dlp' && deps.inbox ? `${note} The user can ${INBOX_DOWNLOAD}.` : note)
+}
+
+// said: what yt-dlp said beside the details.
+async function transcriptFor(deps: Deps, options: ReadOptions, { info, said }: { info: Info; said: string }, post: Post, url: string, readDir: string, item?: number) {
   if (await captionsOf(deps, info, post)) return
   if (!options.transcribe) return void post.notes.push('No captions, and transcription was turned off for this read.')
-  if (!hasAudio(info) && !item) return void post.notes.push('No captions, and the video has no sound to transcribe.')
+  if (!hasAudio(info) && !item) {
+    const problem = soundlessProblem(said)
+    return noteMissing(deps, post, problem?.needs, `No captions, and ${problem?.message ?? 'the video has no sound to transcribe'}.`)
+  }
   if (!deps.transcribeOn) return void post.notes.push("No captions. Transcription is off in Link Reader's settings (Transcribe videos without captions), so there's no transcript.")
-  if (!whisperReady(deps.paths)) return void post.notes.push(`No captions, and Whisper isn't installed yet (${SETTINGS_PATH} → Install), so there's no transcript.`)
   if ((post.durationSeconds ?? 0) > MAX_TRANSCRIBE_SECONDS) return void post.notes.push(`No captions, and at ${Math.round(post.durationSeconds! / 60)} minutes the video is too long to transcribe here.`)
+  if (!whisperReady(deps.paths)) return noteMissing(deps, post, 'whisper', `No captions, and Whisper isn't installed yet (${SETTINGS_PATH} → Install), so there's no transcript.`)
   try {
     const transcript = await transcribe(deps, url, post.site, readDir, item)
     if (transcript.text) post.transcript = transcript
     else post.notes.push('Whisper heard no speech in the video.')
   } catch (error) {
-    post.notes.push(`No transcript: ${(error as Error).message}.`)
+    noteMissing(deps, post, error instanceof ReadError ? error.needs : undefined, `No transcript: ${(error as Error).message}.`)
   }
 }
 
@@ -333,7 +346,7 @@ async function savePictures(deps: Deps, addresses: string[], post: Post, readDir
 }
 
 async function readWithYtdlp(deps: Deps, options: ReadOptions, url: URL, site: Site, id: string, readDir: string): Promise<Post> {
-  const { info, address } = await findPost(deps, site, url.href)
+  const { info, said, address } = await findPost(deps, site, url.href)
   const post = postFromInfo(info, site, url.href, id)
   const entries = Array.isArray(info.entries) ? (info.entries as Info[]) : []
   if (entries.length) {
@@ -342,15 +355,15 @@ async function readWithYtdlp(deps: Deps, options: ReadOptions, url: URL, site: S
     const videos = entries.map((entry, i) => [entry, i + 1] as const).filter(([entry]) => hasVideo(entry))
     if (videos.length) {
       const [entry, n] = videos[0]!
-      await transcriptFor(deps, options, entry, post, address, readDir, n)
+      await transcriptFor(deps, options, { info: entry, said }, post, address, readDir, n)
       if (post.transcript) post.notes.push(`The transcript is of item ${n}${videos.length > 1 ? ` (the post has ${videos.length} videos; only the first is transcribed)` : ''}.`)
     }
   } else if (post.kind === 'video') {
-    await transcriptFor(deps, options, info, post, address, readDir)
+    await transcriptFor(deps, options, { info, said }, post, address, readDir)
   } else if (options.pictures) {
     await picturesOf(deps, info, post, new URL(address), readDir)
   }
-  if (!post.caption && !post.title && !post.transcript && !post.pictures.length) throw new ReadError('empty', 'the post came back with no caption, text, transcript or pictures')
+  if (!post.caption && !post.title && !post.transcript && !post.pictures.length) throw new ReadError('empty', 'the post came back with no caption, text, transcript or pictures', { needs: post.needs })
   return post
 }
 
@@ -402,11 +415,11 @@ async function readReddit(deps: Deps, options: ReadOptions, url: URL, id: string
   }
   if (p.is_video && options.transcribe) {
     try {
-      const { info, address } = await findPost(deps, 'reddit', url.href)
+      const { info, said, address } = await findPost(deps, 'reddit', url.href)
       post.durationSeconds = num(info.duration)
-      await transcriptFor(deps, options, info, post, address, readDir)
+      await transcriptFor(deps, options, { info, said }, post, address, readDir)
     } catch (error) {
-      post.notes.push(`Couldn't get the video's sound: ${(error as Error).message}.`)
+      noteMissing(deps, post, error instanceof ReadError ? error.needs : undefined, `Couldn't get the video's sound: ${(error as Error).message}.`)
     }
   }
   return post
@@ -478,8 +491,12 @@ async function readFrom(deps: Deps, options: ReadOptions, url: URL, site: Site, 
     if (site === 'x') return await readX(deps, options, url, id, readDir)
     return await readWithYtdlp(deps, options, url, site, id, readDir)
   } catch (error) {
-    if (error instanceof ReadError && BROWSER_HELPS.has(error.kind)) return await readViaBrowser(deps.browser, url, site, id, error)
-    throw error
+    if (!(error instanceof ReadError) || !BROWSER_HELPS.has(error.kind)) throw error
+    return await readViaBrowser(deps.browser, url, site, id, error).catch((failure: unknown) => {
+      // Neither way worked, so what the first one needed still stands.
+      const { kind, message } = failure instanceof ReadError ? failure : new ReadError('failed', (failure as Error).message)
+      throw new ReadError(kind, message, { needs: error.needs })
+    })
   }
 }
 
@@ -498,12 +515,13 @@ export async function readLink(input: string, options: ReadOptions, deps: Deps):
         // Written in the new folder, but named as they will be once it's in place.
         post.pictures = post.pictures.map((file) => join(home, basename(file)))
         writeFileSync(join(fresh, 'read.md'), `${formatPost(post, home).full}\n`)
-        writeFileSync(join(fresh, 'read.json'), `${JSON.stringify({ ...post, readAt: (deps.now?.() ?? new Date()).toISOString() }, null, 2)}\n`)
+        const { needs: _, ...kept } = post
+        writeFileSync(join(fresh, 'read.json'), `${JSON.stringify({ ...kept, readAt: (deps.now?.() ?? new Date()).toISOString() }, null, 2)}\n`)
         return post
       })
     } catch (error) {
-      const { kind, message } = error instanceof ReadError ? error : new ReadError('failed', (error as Error).message)
-      throw new ReadError(kind, message, savedRead(deps.dir, id))
+      const { kind, message, needs } = error instanceof ReadError ? error : new ReadError('failed', (error as Error).message)
+      throw new ReadError(kind, message, { saved: savedRead(deps.dir, id), needs })
     }
   })
 }
