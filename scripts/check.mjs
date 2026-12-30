@@ -48,14 +48,19 @@ if (extension.id !== manifest.id) fail(`the extension's id "${extension.id}" isn
 // Host calls, read from the text: every host.<call> main.mjs makes must be free or listed.
 // A property named host (`.host?.childNodes`, a shadow root's) isn't the extension's host.
 const calls = [...new Set([...source.matchAll(/(?<![.\w$])host\??\.(\w+)/g)].map((m) => m[1]))]
-const closed = calls.filter((call) => !(call in HOST_USES) && !FREE_HOST_CALLS.includes(call))
+// Host calls that some Kothars Link Reader runs on don't have (.kothar-ref's may be one), with the use each needs. main.mjs
+// may only ever make them as host.<call>?.(…).
+const NEWER_HOST_USES = { setupNeeded: 'setup' }
+for (const call of Object.keys(NEWER_HOST_USES)) if (new RegExp(`(?<![.\\w$])host\\??\\.${call}\\s*\\(`).test(source)) fail(`main.mjs calls host.${call}(…), which Kothar 0.6.2 and older don't have: write host.${call}?.(…)`)
+const HOST_CALL_USES = { ...NEWER_HOST_USES, ...HOST_USES }
+const closed = calls.filter((call) => !(call in HOST_CALL_USES) && !FREE_HOST_CALLS.includes(call))
 if (closed.length) fail(`main.mjs calls host.${closed.join(', host.')}, which community extensions can't use`)
 // A core feature whose tools need a use of their own (Kothar 0.6's TOOL_USES: Browser needs "browser"): calling one of
 // its tools (browser_open…) through host.callTool needs that use listed, or Kothar refuses the call.
 const toolUses = calls.includes('callTool')
   ? Object.entries(TOOL_USES).filter(([owner]) => new RegExp(`['"\`]${owner}_\\w+['"\`]`).test(source)).map(([, use]) => use)
   : []
-const needed = [...usesOf(extension), ...nodeUsesOf(source), ...calls.map((call) => HOST_USES[call]).filter(Boolean), ...toolUses]
+const needed = [...usesOf(extension), ...nodeUsesOf(source), ...calls.map((call) => HOST_CALL_USES[call]).filter(Boolean), ...toolUses]
 const unlisted = [...new Set(needed)].filter((use) => !manifest.uses.includes(use))
 if (unlisted.length) fail(`the extension uses ${unlisted.map((u) => `"${u}"`).join(', ')} without listing it in manifest.json`)
 // Kothar's text check for Node's APIs can miss a use: it doesn't parse regex literals, so a quote inside one in a bundled

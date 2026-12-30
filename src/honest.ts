@@ -17,13 +17,18 @@ export type FailureKind =
   | 'needs-browser' // a plain read failed, and reading it in the user's Chrome would need Browser connected (or the setting on)
   | 'failed' // anything else, with the tool's own message
 
+// What of Link Reader's own a read went without: a program that isn't installed, or a yt-dlp too old for the site.
+export type Needs = 'yt-dlp' | 'whisper' | 'newer yt-dlp'
+
 export class ReadError extends Error {
   readonly kind: FailureKind
   readonly saved?: SavedRead // an earlier read of the same link, still there
-  constructor(kind: FailureKind, message: string, saved?: SavedRead) {
+  readonly needs?: Needs
+  constructor(kind: FailureKind, message: string, { saved, needs }: { saved?: SavedRead; needs?: Needs } = {}) {
     super(message)
     this.kind = kind
     this.saved = saved
+    this.needs = needs
   }
 }
 
@@ -43,6 +48,8 @@ export const FAILURE_TITLES: Record<FailureKind, string> = {
 
 // Link Reader's own page, where Install is: a row of its own under Installed in Kothar's Settings.
 export const SETTINGS_PATH = 'Settings → Link Reader'
+// The other place to get what's missing, in a Kothar that shows it there (host.setupNeeded).
+export const INBOX_DOWNLOAD = "press Download on Link Reader's card in Kothar's Inbox"
 
 // What the agent should do next, after the reason.
 export const NEXT_STEP: Partial<Record<FailureKind, string>> = {
@@ -110,17 +117,64 @@ export function pageProblem({ status, finalUrl, title = '', text }: PageCheck): 
   return undefined
 }
 
-// yt-dlp's error, as a failure. stderr is everything it wrote; its ERROR line says why.
-export function ytdlpProblem(stderr: string, code: number | null): ReadError {
-  const errorLine = stderr
+// Sites change and yt-dlp follows them, so some of its failures end with a newer copy. Only what's known to is counted:
+// telling the user to update for a failure that isn't yt-dlp's is worse than saying nothing.
+const BOT_CHECK = /sign in to confirm you[\x27\u2019]?re not a bot|confirm you[\x27\u2019]re not a robot/i
+// YouTube's player code, which yt-dlp has to work out; its older releases call it nsig.
+const PLAYER_CODE = /(?:nsig|n challenge|signature) (?:extraction|solving) failed/i
+// yt-dlp can't work that code out without a JavaScript runtime, and a newer yt-dlp doesn't bring one.
+const NO_RUNTIME = /no supported javascript runtime/i
+const NEWER_FIXES = [BOT_CHECK, PLAYER_CODE, /unable to download video data: HTTP Error 403/i, /unable to extract/i, /please report this issue/i]
+// Too vague to count by themselves. They do when yt-dlp also says it's old, or that it couldn't work out the player code.
+const NO_FORMAT = /requested format is not available|no video formats found/i
+const OLD = /your yt-dlp version \([^)]*\) is older than/i
+const OLD_EXPLAINS = [NO_FORMAT, /HTTP Error 40[03]\b/i, /failed to parse/i]
+// About the video or the connection, whatever else yt-dlp says beside it.
+const NOT_YTDLP =
+  /geo[- ]?restrict|(?:in|from) your (?:country|region|location)|members[- ]only|channel[\x27\u2019]s members|join this channel|DRM|private video|video is private|(?:confirm|verify) your age|age[- ]restricted|inappropriate for some users|has been removed|video unavailable|no longer available|rate[- ]limit|premieres in|live event will begin|timed out|timeout|failed to resolve|getaddrinfo|name resolution|name or service not known|nodename nor servname|network is unreachable|no route to host|connection (?:refused|reset|aborted)|remote end closed|CERTIFICATE_VERIFY/i
+
+// reason: yt-dlp's own line for this failure; stderr: everything it wrote.
+function newerFixes(reason: string, stderr: string): boolean {
+  if (NOT_YTDLP.test(reason)) return false
+  const playerCode = PLAYER_CODE.test(stderr) && !NO_RUNTIME.test(stderr)
+  if (NO_FORMAT.test(reason) && playerCode) return true
+  return NEWER_FIXES.some((pattern) => pattern.test(reason)) || (OLD.test(stderr) && OLD_EXPLAINS.some((pattern) => pattern.test(reason)))
+}
+
+const linesOf = (stderr: string, level: 'ERROR' | 'WARNING') =>
+  stderr
     .split('\n')
     .map((line) => line.trim())
-    .filter((line) => line.startsWith('ERROR:'))
-    .pop()
+    .filter((line) => line.startsWith(`${level}:`))
+const saidIn = (line: string) => line.replace(/^(?:ERROR|WARNING):\s*/, '').replace(/^\[[\w:]+\]\s*(?:[\w-]+:\s*)?/, '').slice(0, 300)
+
+// Why yt-dlp gave a video's details but no sound to download, when a newer yt-dlp often would: with
+// --ignore-no-formats-error it ends well then, and says why only in a warning. undefined for any other reason.
+export function soundlessProblem(stderr: string): ReadError | undefined {
+  const warnings = linesOf(stderr, 'WARNING')
+  if (warnings.some((line) => NOT_YTDLP.test(line))) return undefined
+  const why =
+    warnings.find((line) => BOT_CHECK.test(line)) ??
+    (NO_RUNTIME.test(stderr) ? undefined : warnings.find((line) => PLAYER_CODE.test(line))) ??
+    (OLD.test(stderr) ? warnings.find((line) => NO_FORMAT.test(line)) : undefined)
+  return why === undefined ? undefined : new ReadError('failed', `yt-dlp couldn't get the video's sound (yt-dlp: ${saidIn(why)})`, { needs: 'newer yt-dlp' })
+}
+
+// yt-dlp's error, as a failure. stderr is everything it wrote; its ERROR line says why.
+export function ytdlpProblem(stderr: string, code: number | null): ReadError {
+  const { kind, message } = sortProblem(stderr, code)
+  // A private, missing, unsupported or signed-in-only post, or a rate limit, is no fault of yt-dlp's.
+  const reason = linesOf(stderr, 'ERROR').pop()
+  const newer = code !== null && reason !== undefined && (kind === 'blocked' || kind === 'failed') && newerFixes(reason, stderr)
+  return new ReadError(kind, message, newer ? { needs: 'newer yt-dlp' } : {})
+}
+
+function sortProblem(stderr: string, code: number | null): ReadError {
+  const errorLine = linesOf(stderr, 'ERROR').pop()
   const said = (errorLine ?? stderr.trim().split('\n').pop() ?? '').replace(/^ERROR:\s*/, '').replace(/^\[[\w:]+\]\s*[\w-]*:?\s*/, '')
   const text = errorLine ?? stderr
   const why = said ? ` (yt-dlp: ${said.slice(0, 300)})` : code === null ? ' (yt-dlp timed out)' : ` (yt-dlp exited with code ${code})`
-  if (/sign in to confirm you[\x27\u2019]?re not a bot|confirm you[\x27\u2019]re not a robot/i.test(text)) return new ReadError('blocked', `YouTube asked to sign in to prove the reader isn't a bot${why}`)
+  if (BOT_CHECK.test(text)) return new ReadError('blocked', `YouTube asked to sign in to prove the reader isn't a bot${why}`)
   if (/HTTP Error 429|Too Many Requests|rate[- ]limit(?:ed)? reached|rate-limit/i.test(text) && !/login required/i.test(text)) return new ReadError('rate-limited', `the site is rate-limiting this computer${why}`)
   if (/empty media response/i.test(text)) return new ReadError('login', `Instagram gave nothing for this post: it may need a sign-in, or not exist${why}`)
   if (/private (?:video|account|post)|this account is private|video is private/i.test(text)) return new ReadError('private', `the post is private${why}`)
@@ -147,8 +201,9 @@ export function challengeOf(html: string): ReadError | undefined {
   return hit && new ReadError('blocked', `the site answered with ${hit[1]} instead of the page`)
 }
 
-export function failureText(url: string, error: ReadError): string {
-  const next = NEXT_STEP[error.kind]
+// inbox: this Kothar shows the user a card with a Download button for what's missing.
+export function failureText(url: string, error: ReadError, { inbox = false }: { inbox?: boolean } = {}): string {
+  const next = error.kind === 'setup' && inbox ? `Ask the user to ${INBOX_DOWNLOAD}, or Install in ${SETTINGS_PATH}.` : NEXT_STEP[error.kind]
   const older = error.saved && `An older copy of this link, read on ${minuteOf(error.saved.readAt)}, is still saved in ${error.saved.file}. If you use it, say how old it is.`
   return [`Couldn't read ${url}`, `${FAILURE_TITLES[error.kind]}: ${error.message}.`.replace(/\.\.$/, '.'), next, older].filter(Boolean).join('\n')
 }

@@ -52,6 +52,8 @@ most reliable route, but it needs a developer key. Link Reader doesn't use it.
 
 - **Kothar 0.6.0 or later.** Install it from Kothar's Marketplace (**⌘⇧X**) and turn it on. Web pages work right away; for
   videos and posts, press **Install** in **Settings → Link Reader**. Older versions of Kothar refuse to start it.
+  Kothar versions after 0.6.2 also ask as soon as you turn it on, and keep a card in the Inbox until you've downloaded
+  what it needs or said **Not now**.
 - **To transcribe videos without captions:** a C++ compiler, to build whisper.cpp. On a Mac that's Apple's Command
   Line Tools (`xcode-select --install`). Transcription doesn't work on Windows yet, and Link Reader has so far only been tried on a Mac.
 
@@ -69,10 +71,16 @@ most reliable route, but it needs a developer key. Link Reader doesn't use it.
   can't send it to another address, but a redirect made by one of those sites isn't checked. Your Chrome may load a
   page that redirects to a private address; Link Reader then refuses to read it.
 - **It never downloads in the background.** yt-dlp and Whisper are installed only when you press **Install** on its
-  page in Settings, which shows their sizes first (about 40 MB for yt-dlp, about 276 MB more for Whisper and its
-  model, plus CMake for the build if the computer has none, deleted after). Every download is pinned and checked
-  against its SHA-256. **Update yt-dlp** and **Remove programs** are there too; Update asks GitHub for yt-dlp's latest
-  version when you press it, and downloads nothing if you have it.
+  page in Settings, or **Download** where Kothar asks, which show their size first (about 40 MB for yt-dlp, about
+  275 MB more for Whisper and its model, plus CMake for the build if the computer has none, deleted after). Every
+  download is pinned and checked against its SHA-256. **Update yt-dlp** and **Remove programs** are there too; Update asks GitHub for yt-dlp's latest
+  version when you press it, and downloads nothing if you have it. The copy you have keeps working until the new one is
+  downloaded, checked and has run.
+- **It tells you when a read failed for want of a program**, on Kothar versions after 0.6.2: its card in the Inbox comes
+  back when an agent needed yt-dlp or Whisper and it isn't there, and says **yt-dlp may be out of date**, with **Update**,
+  after a failure a newer yt-dlp often fixes (the site refuses the video itself with a 403, YouTube asks to prove you're
+  not a bot, or yt-dlp can't make sense of the page). A video that's private, removed, age-restricted, blocked in your
+  country or for members only, or a connection that drops, isn't one. The card names the site, never the link.
 - **It sends nothing anywhere except the site being read** (or, through Browser, your own Chrome). No service sits in between: no Jina, no Exa, no API keys.
   Transcribing runs [whisper.cpp](https://github.com/ggml-org/whisper.cpp)'s `whisper-cli`, which only reads local
   files: there's no Python, no onnxruntime and no telemetry, and it opens no network connections.
@@ -85,7 +93,7 @@ most reliable route, but it needs a developer key. Link Reader doesn't use it.
 
 Two switches:
 
-- **Transcribe videos without captions** (on). Turning it off skips Whisper's 276 MB; videos without captions then
+- **Transcribe videos without captions** (on). Turning it off skips Whisper's 275 MB; videos without captions then
   come back without a transcript, and the agent is told why.
 - **Use Browser for pages that need sign-in** (on). Reads them in your own Chrome, in a background tab it closes
   after. It's greyed out while Browser is off.
@@ -98,7 +106,7 @@ Two switches:
 |---|---|
 | `tools` | The `read_link` tool; and `host.callTool`, which calls Browser's own tools (`browser_tabs`, `browser_open`, `browser_eval`) for a page that needs a sign-in. |
 | `browser` | Those Browser tools act in your signed-in Chrome, so Kothar asks for this too and refuses the calls without it. |
-| `setup` | Installing yt-dlp, and building Whisper and downloading its model, when you press Install. |
+| `setup` | Installing yt-dlp, and building Whisper and downloading its model, when you press Install or Download; updating yt-dlp when you press Update; and telling Kothar when a read needed one of them (`host.setupNeeded`). |
 | `settings` | The two switches, and the folder, disk use, Update and Remove on its page. |
 | `run` | Running yt-dlp, Whisper and the audio converter (`afconvert` on a Mac, else `ffmpeg`), and `tar`, CMake and the compiler while installing. |
 | `network` | Fetching the page or post being read, its pictures and captions, the install's downloads, and yt-dlp's latest version when you press Update. |

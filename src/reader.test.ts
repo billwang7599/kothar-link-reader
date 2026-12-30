@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ExtensionRun } from '@kothar/extension-api'
 import { failureText, ReadError } from './honest.ts'
 import { createLinkReader, toolResult, TOOL } from './index.ts'
@@ -542,4 +542,131 @@ it("counts the programs' disk use once, not again through a venv's links", () =>
   writeFileSync(join(root, 'lib', 'a'), 'x'.repeat(1000))
   symlinkSync(join(root, 'lib'), join(root, 'lib64'))
   expect(sizeOf(root)).toBe(1000)
+})
+
+// What Kothar is told when a read fails for want of a program (host.setupNeeded), through the tool as Kothar runs it.
+describe("telling the user about yt-dlp and Whisper", () => {
+  const VIDEO = 'https://youtu.be/jNQXAC9IVRw'
+  const SILENT = { ...YOUTUBE_INFO, subtitles: {}, automatic_captions: {}, formats: [] }
+  const UNCAPTIONED = { ...YOUTUBE_INFO, subtitles: {}, automatic_captions: {} }
+  const STALE = 'ERROR: unable to download video data: HTTP Error 403: Forbidden'
+  const BOT = "[youtube] jNQXAC9IVRw: Sign in to confirm you're not a bot. Use --cookies-from-browser or --cookies"
+  const reads = (info: object, stderr = '') => (_c: string, args: string[]) => (args.includes('-J') ? { stdout: JSON.stringify(info), stderr } : { code: 1, stderr: STALE })
+
+  type Told = { reason: string; name?: string; message?: string }
+  type Options = { url?: string; ytdlp?: boolean; whisper?: boolean; run?: Parameters<typeof fakeRun>[0]; routes?: Record<string, Route>; values?: object; input?: object; host?: object; older?: boolean }
+  async function read({ url = VIDEO, run = () => {}, routes = {}, values = {}, input = {}, host = {}, older = false, ...programs }: Options) {
+    const base = setup(programs)
+    const told: Told[] = []
+    const context = {
+      storage: { dir: base.paths.root },
+      space: () => ({ id: 'space1' }),
+      chatStorage: () => ({ dir: join(base.dir, '..') }),
+      run: fakeRun(run),
+      extensionEnabled: () => false,
+      ...(!older && { setupNeeded: (problem: Told) => void told.push(problem) }),
+      ...host,
+    }
+    const tool = createLinkReader({ fetch: fakeFetch(routes) }).tools![0]!
+    const result = (await tool.run({ url, ...input }, { caller: { id: 'space1', name: 's', engine: 'fake' }, values: { transcribe: true, ...values }, host: context as never })) as { isError?: boolean; content: { text?: string }[] }
+    return { told, failed: result.isError === true, text: result.content[0]!.text!, dir: base.dir }
+  }
+
+  it('no yt-dlp: the user is told an agent wanted it, and the agent how the user gets it', async () => {
+    const { told, failed, text } = await read({ ytdlp: false })
+    expect(told).toEqual([{ reason: 'missing', message: 'An agent tried to read a video on YouTube.' }])
+    expect(failed).toBe(true)
+    expect(text).toMatch(/yt-dlp isn't installed yet/)
+    expect(text).toMatch(/press Download on Link Reader's card in Kothar's Inbox/)
+  })
+
+  it('no Whisper: the read still works, and both are told', async () => {
+    const { told, failed, text, dir } = await read({ run: reads(UNCAPTIONED) })
+    expect(told).toEqual([{ reason: 'missing', message: 'An agent tried to read a video without captions.' }])
+    expect(failed).toBe(false)
+    expect(text).toMatch(/Whisper isn't installed yet/)
+    expect(text).toMatch(/press Download on Link Reader's card in Kothar's Inbox/)
+    expect(JSON.parse(readFileSync(join(dir, 'youtube-jNQXAC9IVRw', 'read.json'), 'utf8'))).not.toHaveProperty('needs')
+  })
+
+  it('Whisper is asked for only when it would have been used', async () => {
+    for (const options of [{ values: { transcribe: false } }, { input: { transcribe: false } }, { run: reads({ ...UNCAPTIONED, duration: 5 * 3600 }) }, { run: reads(SILENT) }]) {
+      expect((await read({ run: reads(UNCAPTIONED), ...options })).told).toEqual([])
+    }
+  })
+
+  it("a Reddit video's sound needs yt-dlp, and the post is still read", async () => {
+    const post = { type: 'application/json', body: JSON.stringify([{ data: { children: [{ kind: 't3', data: { title: 'A gull', author: 'ferris', is_video: true } }] } }]) }
+    const { told, failed, text } = await read({ ytdlp: false, url: 'https://www.reddit.com/r/birds/comments/1abcd3/gull/', routes: { 'https://www.reddit.com/': post } })
+    expect(told).toEqual([{ reason: 'missing', message: 'An agent tried to read a post on Reddit.' }])
+    expect(failed).toBe(false)
+    expect(text).toMatch(/Kothar's Inbox/)
+  })
+
+  it('yt-dlp out of date: when the details, the sound, or the sound yt-dlp only warned about fail', async () => {
+    const outdated = [{ reason: 'outdated', name: 'yt-dlp', message: "An agent couldn't read a video on YouTube." }]
+    expect((await read({ run: () => ({ code: 1, stderr: `ERROR: ${BOT}` }) })).told).toEqual(outdated)
+    expect((await read({ whisper: true, run: reads(UNCAPTIONED) })).told).toEqual(outdated)
+    const warned = await read({ whisper: true, run: reads(SILENT, `WARNING: ${BOT}\n`) })
+    expect(warned.told).toEqual(outdated)
+    expect(warned.text).not.toMatch(/has no sound/)
+    expect(warned.text).toMatch(/not a bot/)
+  })
+
+  it("a failure of the video's own says nothing to the user", async () => {
+    expect((await read({ run: () => ({ code: 1, stderr: "ERROR: [youtube] x: Private video. Sign in if you've been granted access" }) })).told).toEqual([])
+    expect((await read({ whisper: true, run: reads(SILENT, 'WARNING: [youtube] This video is DRM protected') })).told).toEqual([])
+    expect((await read({ url: 'https://nowhere.example/' })).told).toEqual([])
+  })
+
+  it("nothing is said when another way of reading it worked", async () => {
+    const chrome = { url: VIDEO, title: 'Me at the zoo', text: 'All right, so here we are, in front of the elephants. The cool thing about these guys is their really long trunks.', login: false, listings: [] }
+    const part = JSON.stringify(chrome)
+    const callTool = async (_chat: string, name: string) => (name === 'browser_eval' ? JSON.stringify({ total: part.length, end: part.length, part }) : name === 'browser_open' ? 'Opened' : 'No tabs')
+    const viaChrome = await read({ run: () => ({ code: 1, stderr: `ERROR: ${BOT}` }), host: { extensionEnabled: () => true, callTool } })
+    expect(viaChrome.failed).toBe(false)
+    expect(viaChrome.told).toEqual([])
+    // The same read, when Chrome can't get it either.
+    const neither = await read({ run: () => ({ code: 1, stderr: `ERROR: ${BOT}` }), host: { extensionEnabled: () => true, callTool: async () => Promise.reject(new Error('Chrome is closed')) } })
+    expect(neither.failed).toBe(true)
+    expect(neither.told).toHaveLength(1)
+
+    // X's own embed has the post's text, with yt-dlp stale or not installed at all.
+    const oembed = { 'https://publish.twitter.com/oembed': { type: 'application/json', body: JSON.stringify({ html: '<blockquote><p>just setting up my twttr</p></blockquote>', author_name: 'jack' }) } }
+    for (const ytdlp of [true, false]) {
+      const x = await read({ url: 'https://x.com/jack/status/20', ytdlp, run: () => ({ code: 1, stderr: 'ERROR: [twitter] 20: Unable to extract guest token' }), routes: oembed })
+      expect(x).toMatchObject({ failed: false, told: [] })
+    }
+  })
+
+  it('never says which link or video it was', async () => {
+    for (const options of [{ ytdlp: false }, { run: reads(UNCAPTIONED) }, { run: () => ({ code: 1, stderr: `ERROR: ${BOT}` }) }]) {
+      const { told } = await read(options)
+      expect(told).toHaveLength(1)
+      expect(JSON.stringify(told)).not.toMatch(/jNQXAC9IVRw|https?:|zoo|jawed/)
+      expect(told[0]!.message!.length).toBeLessThanOrEqual(160)
+    }
+  })
+
+  it('Kothar 0.6.2 and older, without setupNeeded, get the answers they always did', async () => {
+    const missing = await read({ ytdlp: false, older: true })
+    expect(missing.text).toMatch(/Ask the user to open Settings → Link Reader and press Install\.$/)
+    const whisper = await read({ run: reads(UNCAPTIONED), older: true })
+    expect(whisper.failed).toBe(false)
+    const stale = await read({ run: () => ({ code: 1, stderr: `ERROR: ${BOT}` }), older: true })
+    expect(stale.failed).toBe(true)
+    for (const { text } of [missing, whisper, stale]) expect(text).not.toMatch(/Inbox/)
+  })
+
+  it("a Kothar that refuses the call doesn't cost the agent its answer", async () => {
+    const setupNeeded = () => {
+      throw new Error('refused')
+    }
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { failed, text } = await read({ run: reads(UNCAPTIONED), host: { setupNeeded } })
+    expect(logged).toHaveBeenCalledOnce()
+    logged.mockRestore()
+    expect(failed).toBe(false)
+    expect(text).toMatch(/Me at the zoo/)
+  })
 })

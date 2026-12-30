@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ExtensionContext, ExtensionHost, ExtensionRun } from '@kothar/extension-api'
 import { createLinkReader } from './index.ts'
 import { createPublicFetch, type Fetch } from './public-fetch.ts'
-import { checksumOf, cmakeConfigure, createSetup, setupDescription, updateYtdlp, YTDLP_LATEST } from './setup.ts'
+import { checksumOf, cmakeConfigure, createSetup, download, setupDescription, setupSummary, updateYtdlp, YTDLP_LATEST } from './setup.ts'
 import { MODEL, pathsOf, PINS, VAD, WHISPER_CPP, ytdlpAsset, type Pins, type Platform } from './tools.ts'
 
 const dirs: string[] = []
@@ -36,11 +36,19 @@ const run: ExtensionRun = async (command, args) => (args[0] === '--version' ? { 
 describe('setup', () => {
   it('says in a few short sentences what Install downloads and needs, before anything is downloaded', () => {
     const on = setupDescription({ transcribe: true })
-    for (const part of ['yt-dlp', 'Whisper', 'About 316 MB', 'Command Line Tools', 'Web pages need nothing installed']) expect(on).toContain(part)
+    for (const part of ['yt-dlp', 'Whisper', 'About 315 MB', 'Command Line Tools', 'Web pages need nothing installed']) expect(on).toContain(part)
     expect(on.length).toBeLessThan(260)
     const off = setupDescription({ transcribe: false })
     expect(off).toContain('yt-dlp, about 40 MB')
     expect(off).not.toContain('Whisper')
+  })
+
+  it("sums up what's downloaded in a few words that follow 'needs', for each setting", () => {
+    expect(setupSummary({ transcribe: false })).toBe('yt-dlp, about 40 MB')
+    expect(setupSummary({ transcribe: true })).toBe('yt-dlp, Whisper and its speech model, about 315 MB')
+    expect(setupSummary({})).toBe(setupSummary({ transcribe: true })) // on unless turned off
+    for (const transcribe of [true, false]) expect(setupSummary({ transcribe }).length).toBeLessThanOrEqual(60)
+    expect(createSetup(() => fetchOf({}, [])).summary).toBe(setupSummary)
   })
 
   it('links to its guide', () => {
@@ -95,6 +103,46 @@ describe('setup', () => {
     const setup = createSetup(() => fetchImpl, LINUX)
     await expect(setup.install(cancelled, () => {}, { transcribe: false }, contextOf(root))).rejects.toThrow('Cancelled')
     expect(existsSync(pathsOf(root, LINUX).ytdlp)).toBe(false)
+  })
+
+  // Linux refuses to run a file that's still open for writing ("spawn ETXTBSY"). On a busy computer closing it takes a
+  // moment, as it does here.
+  it('has closed the download by the time it runs it', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'lr-setup-'))
+    dirs.push(root)
+    const close = fs.close
+    let closing = 0
+    let closed = 0
+    const slow = vi.spyOn(fs, 'close').mockImplementation((fd, done) => {
+      closing++
+      setTimeout(() => {
+        closed++
+        close(fd, done)
+      }, 20)
+    })
+    const base = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download'
+    const fetchImpl = fetchOf({ [`${base}/SHA2-256SUMS`]: `${sha(BINARY)}  yt-dlp_linux\n`, [`${base}/yt-dlp_linux`]: BINARY }, [])
+    let closedByThen: number | undefined
+    const watching: ExtensionRun = async (command, args) => {
+      if (args[0] === '--version') closedByThen ??= closed
+      return run(command, args)
+    }
+    try {
+      await createSetup(() => fetchImpl, LINUX).install(watching, () => {}, { transcribe: false }, contextOf(root))
+      expect(closing).toBe(1)
+      expect(closedByThen).toBe(1)
+    } finally {
+      slow.mockRestore()
+    }
+  })
+
+  it("a download that can't be written fails with the reason, and takes nothing else down", async () => {
+    const root = mkdtempSync(join(tmpdir(), 'lr-setup-'))
+    dirs.push(root)
+    const file = join(root, 'yt-dlp')
+    symlinkSync(join(root, 'gone', 'file'), `${file}.part`)
+    await expect(download(fetchOf({ 'https://a.test/x': Buffer.alloc(5e6) }, []), 'https://a.test/x', file, run, () => {}, 'yt-dlp', [0, 1])).rejects.toThrow(/ENOENT/)
+    expect(readdirSync(root)).toEqual([])
   })
 
   it("finds Link Reader's folder from the context Kothar hands it, with no onStart", async () => {
@@ -214,6 +262,114 @@ describe('Update yt-dlp', () => {
     await extension.settingsView!.onAction!({ name: 'update' }, context)
     expect(seen).toEqual([YTDLP_LATEST])
     expect(notes).toEqual(['yt-dlp 2026.12.12 is already the latest'])
+  })
+})
+
+describe("Update on yt-dlp's card in the Inbox (setup.update)", () => {
+  const base = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download'
+  // Over 8 MB, so the download reports its progress and can be cancelled part way.
+  const NEW = Buffer.concat([Buffer.from('#!/bin/sh\necho 2027.01.01\n'), Buffer.alloc(20e6, 10)])
+  const routes = { [YTDLP_LATEST]: '{"tag_name":"2027.01.01"}', [`${base}/SHA2-256SUMS`]: `${sha(NEW)}  yt-dlp_linux\n`, [`${base}/yt-dlp_linux`]: NEW }
+
+  function installed() {
+    const root = mkdtempSync(join(tmpdir(), 'lr-card-'))
+    dirs.push(root)
+    const paths = pathsOf(root, LINUX)
+    mkdirSync(paths.bin, { recursive: true })
+    writeFileSync(paths.ytdlp, BINARY)
+    const version = (command: string) => /echo (\S+)/.exec(readFileSync(command, 'utf8'))![1]
+    const runs: ExtensionRun = async (command, args) => (args[0] === '--version' ? { code: 0, stdout: `${version(command)}\n`, stderr: '' } : { code: 0, stdout: '', stderr: '' })
+    // The old copy, whole and alone: nothing half-downloaded beside it.
+    const untouched = () => {
+      expect(readFileSync(paths.ytdlp)).toEqual(BINARY)
+      expect(readdirSync(paths.bin)).toEqual(['yt-dlp'])
+      expect(readdirSync(root)).toEqual(['bin'])
+    }
+    return { root, paths, runs, version, untouched }
+  }
+  type Report = { text?: string; progress?: number }
+  const update = (root: string, fetchImpl: Fetch, run: ExtensionRun, reports: Report[] = []) => createSetup(() => fetchImpl, LINUX).update(run, (r) => reports.push(r), { transcribe: true }, contextOf(root))
+
+  it('replaces a yt-dlp that Install would skip, and says how far it is', async () => {
+    const { root, paths, runs, version } = installed()
+    const reports: Report[] = []
+    await update(root, fetchOf(routes, []), runs, reports)
+    expect(version(paths.ytdlp)).toBe('2027.01.01')
+    expect(statSync(paths.ytdlp).mode & 0o111).not.toBe(0)
+    expect(readdirSync(root)).toEqual(['bin'])
+    expect(reports[0]!.text).toMatch(/newer yt-dlp/)
+    expect(reports.map((r) => r.text).filter(Boolean)).toEqual(expect.arrayContaining([expect.stringMatching(/^Downloading yt-dlp: \d+ MB of 20 MB$/)]))
+    const progress = reports.flatMap((r) => r.progress ?? [])
+    expect(progress).toEqual([...progress].sort((a, b) => a - b))
+    expect(progress.at(-1)).toBe(1)
+  })
+
+  it('with the latest already there, it downloads nothing and just ends', async () => {
+    const { root, runs, untouched } = installed()
+    const seen: string[] = []
+    await update(root, fetchOf({ ...routes, [YTDLP_LATEST]: '{"tag_name":"2026.12.12"}' }, seen), runs)
+    expect(seen).toEqual([YTDLP_LATEST])
+    untouched()
+  })
+
+  it('the old copy is what agents run until the new one is whole and has run', async () => {
+    const { root, paths, runs, version } = installed()
+    const during: (string | undefined)[] = []
+    await update(root, fetchOf(routes, []), async (command, args) => {
+      during.push(version(paths.ytdlp))
+      return runs(command, args)
+    })
+    expect(during.length).toBeGreaterThan(2)
+    expect(new Set(during)).toEqual(new Set(['2026.12.12']))
+  })
+
+  it.each([
+    ['cancelled part way through the download', (command: string) => command === 'sh'],
+    ['cancelled while the new copy is tried', (command: string, old: string) => command !== 'sh' && command !== old],
+  ])('%s, the old copy stays', async (_, cancelledAt) => {
+    const { root, paths, runs, untouched } = installed()
+    let cancelled = false
+    const run: ExtensionRun = async (command, args) => {
+      cancelled ||= cancelledAt(command, paths.ytdlp)
+      return cancelled ? Promise.reject(new Error('Cancelled')) : runs(command, args)
+    }
+    await expect(update(root, fetchOf(routes, []), run)).rejects.toThrow('Cancelled')
+    untouched()
+  })
+
+  it.each([
+    ["doesn't match its checksum", { ...routes, [`${base}/yt-dlp_linux`]: Buffer.from('tampered') }, /checksum/],
+    ["isn't there", { [YTDLP_LATEST]: routes[YTDLP_LATEST]!, [`${base}/SHA2-256SUMS`]: routes[`${base}/SHA2-256SUMS`]! }, /answered 404/],
+  ])('when the download %s, the old copy stays', async (_, given, why) => {
+    const { root, runs, untouched } = installed()
+    await expect(update(root, fetchOf(given, []), runs)).rejects.toThrow(why)
+    untouched()
+  })
+
+  it('when the connection drops part way, the old copy stays', async () => {
+    const { root, runs, untouched } = installed()
+    const whole = fetchOf(routes, [])
+    const dropping: Fetch = async (url) => {
+      if (!String(url).endsWith('/yt-dlp_linux')) return whole(url)
+      let sent = false
+      const body = new ReadableStream({
+        pull(stream) {
+          if (sent) return stream.error(new TypeError('terminated'))
+          sent = true
+          stream.enqueue(new Uint8Array(NEW.subarray(0, 9e6)))
+        },
+      })
+      return new Response(body, { headers: { 'content-length': String(NEW.length) } })
+    }
+    await expect(update(root, dropping, runs)).rejects.toThrow('terminated')
+    untouched()
+  })
+
+  it("when the new copy doesn't run on this computer, the old copy stays", async () => {
+    const { root, paths, runs, untouched } = installed()
+    const run: ExtensionRun = async (command, args) => (command !== paths.ytdlp && args[0] === '--version' ? { code: 1, stdout: '', stderr: 'needs a newer system' } : runs(command, args))
+    await expect(update(root, fetchOf(routes, []), run)).rejects.toThrow(/doesn't run: needs a newer system/)
+    untouched()
   })
 })
 
